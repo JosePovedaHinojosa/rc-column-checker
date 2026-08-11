@@ -144,7 +144,8 @@ def _sync_widget_keys(data: dict) -> None:
 
         # Load cases are edited in a single st.data_editor grid, not one widget per
         # case, so there are no per-case keys to seed here. Seeding them was also what
-        # made a project like QAPITAL carry ~53 000 session-state keys.
+        # made a project with a few thousand combinations carry tens of thousands of
+        # session-state keys.
 
 
 def _resync_libraries() -> None:
