@@ -4,6 +4,7 @@ import argparse
 from collections import defaultdict
 from pathlib import Path
 
+from aci_beam_checks import beam_checks
 from aci_longitudinal_checks import longitudinal_checks
 from aci_transverse_checks import transverse_checks
 from asce41_rotation import compute_asce41_rotation
@@ -18,6 +19,7 @@ from pdf_report import build_pdf_report
 from pdf_report_detailed import build_detailed_pdf_report
 from pm_diagram import export_pm_diagram, export_section_sketch
 from reporting import build_latex_report, slugify, write_csv
+from version import __version__
 from section_capacity import (
     compute_beam_actions,
     column_strengths_at_Pu,
@@ -115,7 +117,10 @@ def resolve_other_column_mnc(section_ref, run_row, axis, column_sections_map, ca
 
 
 def main():
-    parser = argparse.ArgumentParser(description='ACI RC column checker v18 with cleaned inputs, optional report sections, and robust empty-table rendering.')
+    parser = argparse.ArgumentParser(
+        description=f'RC Column Checker v{__version__} — ACI 318-25 / ASCE 41 verification '
+                    'of reinforced concrete columns.')
+    parser.add_argument('--version', action='version', version=f'RC Column Checker {__version__}')
     parser.add_argument('--project', default='', help='Path to a project .json file (GUI save format); replaces the four CSV arguments')
     parser.add_argument('--column-sections', default='', help='Path to column-sections CSV')
     parser.add_argument('--beam-sections', default='', help='Path to beam-sections CSV')
@@ -204,7 +209,8 @@ def main():
         max_comp_pu = max([v for v in pu_values if v > 0.0], default=0.0)
         ref_pu_static = max_comp_pu if max_comp_pu > 0.0 else max(abs(v) for v in pu_values)
         tr_checks, tr_meta = transverse_checks({**prop_row, 'load_case': 'ALL', 'Pu_kN': ref_pu_static}, geom)
-        static_checks = long_checks + tr_checks
+        bm_checks = beam_checks({**prop_row, 'load_case': 'ALL'}, beam_actions)
+        static_checks = long_checks + tr_checks + bm_checks
 
         info_row = {**prop_row, 'load_case': 'ALL'}
         basis_txt = ('nonlinear — capacities use ASCE 41 expected strengths '

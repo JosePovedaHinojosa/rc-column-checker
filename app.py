@@ -6,6 +6,7 @@ Fills in CSV inputs interactively, runs main.py, and displays colour-coded resul
 """
 from __future__ import annotations
 
+import copy
 import csv
 import hashlib
 import io
@@ -22,6 +23,12 @@ import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
 
 import streamlit as st
+
+from aci_beam_checks import beam_section_summary
+from constants import ACI_BEAM_RHO_MAX, ACI_LAYER_CLEAR_SPACING_MM
+from load_import import CASE_TEMPLATE as _DEFAULT_LC, LoadImportError, import_load_cases
+from section_capacity import beam_tension_geometry
+from version import __version__
 
 ROOT = Path(__file__).parent
 
@@ -97,6 +104,11 @@ def _sync_widget_keys(data: dict) -> None:
         ss[f'dbtop_{i}']   = float(bsec.get('db_top_mm', 16.0))
         ss[f'nbot_{i}']    = int(bsec.get('n_bars_bot', 3))
         ss[f'dbbot_{i}']   = float(bsec.get('db_bot_mm', 16.0))
+        # Second layer: absent in projects saved before layered beams existed.
+        ss[f'ntop2_{i}']   = int(bsec.get('n_bars_top2', 0) or 0)
+        ss[f'dbtop2_{i}']  = float(bsec.get('db_top2_mm', 0) or bsec.get('db_top_mm', 16.0))
+        ss[f'nbot2_{i}']   = int(bsec.get('n_bars_bot2', 0) or 0)
+        ss[f'dbbot2_{i}']  = float(bsec.get('db_bot2_mm', 0) or bsec.get('db_bot_mm', 16.0))
 
     sec_ids  = [s['section_id'] for s in data['column_sections']]
     adj_opts = ['same', 'none'] + sec_ids
@@ -130,16 +142,47 @@ def _sync_widget_keys(data: dict) -> None:
             ss[f'asm_{i}_bf_{k}_ext']  = float(face.get('ext_mm', 0.0))
             ss[f'asm_{i}_bf_{k}_cont'] = bool(face.get('continuous', False))
 
-        for j, lc in enumerate(asm.get('load_cases', [])):
-            ss[f'asm_{i}_lc_{j}_name'] = lc.get('load_case', f'Case{j+1}')
-            ss[f'asm_{i}_lc_{j}_ds']   = lc.get('damage_state', 'CP')
-            ss[f'asm_{i}_lc_{j}_pu']   = float(lc.get('Pu_kN', 0.0))
-            ss[f'asm_{i}_lc_{j}_mux']  = float(lc.get('Mux_kNm', 0.0))
-            ss[f'asm_{i}_lc_{j}_muy']  = float(lc.get('Muy_kNm', 0.0))
-            ss[f'asm_{i}_lc_{j}_vux']  = float(lc.get('Vux_kN', 0.0))
-            ss[f'asm_{i}_lc_{j}_vuy']  = float(lc.get('Vuy_kN', 0.0))
-            ss[f'asm_{i}_lc_{j}_rotx'] = float(lc.get('RotX', 0.0))
-            ss[f'asm_{i}_lc_{j}_roty'] = float(lc.get('RotY', 0.0))
+        # Load cases are edited in a single st.data_editor grid, not one widget per
+        # case, so there are no per-case keys to seed here. Seeding them was also what
+        # made a project like QAPITAL carry ~53 000 session-state keys.
+
+
+def _resync_libraries() -> None:
+    """Re-seed every widget key from the current session data.
+
+    Widget keys are indexed (`csec_b_3`, `asm_2_lc_5_pu`, …), so as soon as a list
+    grows, shrinks, or has an item inserted in the middle, the widgets after that
+    point are bound to the wrong element and the browser replays the previous
+    neighbour's value.  Wiping the widget keys and re-seeding them from the data —
+    the same thing `_apply_project_data` does on project load — is what keeps
+    add / duplicate / delete from scrambling the forms.
+
+    Call this before `st.rerun()` on any mutation of the three libraries.
+    """
+    for k in [k for k in list(st.session_state.keys()) if k not in _DATA_KEYS]:
+        del st.session_state[k]
+    _sync_widget_keys({
+        'column_sections': st.session_state['column_sections'],
+        'beam_sections':   st.session_state['beam_sections'],
+        'assemblies':      st.session_state['assemblies'],
+    })
+
+
+def _unique_id(base: str, existing: list[str]) -> str:
+    """`COL_SEC_1` -> `COL_SEC_1_copy` -> `COL_SEC_1_copy2` …
+
+    IDs are how the three tabs reference each other, so a duplicate must never
+    reuse one.  An existing `_copy` suffix is stripped first so repeatedly
+    duplicating the same item does not build `_copy_copy_copy`.
+    """
+    stem = re.sub(r'_copy\d*$', '', str(base).strip()) or 'ITEM'
+    taken = set(existing)
+    candidate = f'{stem}_copy'
+    n = 2
+    while candidate in taken:
+        candidate = f'{stem}_copy{n}'
+        n += 1
+    return candidate
 
 
 def _apply_project_data(data: dict) -> None:
@@ -154,6 +197,13 @@ def _apply_project_data(data: dict) -> None:
         '_pdf_det_bytes', '_pdf_det_filename',
     ):
         st.session_state.pop(k, None)
+    # Projects saved before layered beams existed have no second-layer keys; fill them
+    # in so the widgets and the CSV writer always see a complete beam section.
+    for bsec in data.get('beam_sections') or []:
+        for key, fallback in (('n_bars_top2', 0), ('db_top2_mm', bsec.get('db_top_mm', 16.0)),
+                              ('n_bars_bot2', 0), ('db_bot2_mm', bsec.get('db_bot_mm', 16.0))):
+            bsec.setdefault(key, fallback)
+
     st.session_state['column_sections'] = data['column_sections']
     st.session_state['beam_sections']   = data['beam_sections']
     st.session_state['assemblies']      = data['assemblies']
@@ -216,6 +266,29 @@ def _project_io_panel() -> None:
 # ─────────────────────────────────────────────────────────────────────────────
 # Default factories
 # ─────────────────────────────────────────────────────────────────────────────
+
+def _default_beam_section(section_id: str = 'BEAM_1', bw_mm: float = 300.0, h_mm: float = 500.0,
+                          n_top: int = 4, n_bot: int = 3) -> dict:
+    """A beam section with an empty second layer (n = 0 means the layer is absent)."""
+    return {
+        'beam_section_id': section_id,
+        'bw_mm':           bw_mm,
+        'h_mm':            h_mm,
+        'cover_mm':        40.0,
+        'fc_MPa':          28.0,
+        'fy_long_MPa':     420.0,
+        'fy_trans_MPa':    420.0,
+        'n_bars_top':      n_top,
+        'db_top_mm':       16.0,
+        'n_bars_top2':     0,
+        'db_top2_mm':      16.0,
+        'n_bars_bot':      n_bot,
+        'db_bot_mm':       16.0,
+        'n_bars_bot2':     0,
+        'db_bot2_mm':      16.0,
+        'stirrup_db_mm':   10.0,
+    }
+
 
 def _default_column_section(section_id: str = 'COL_SEC_1') -> dict:
     return {
@@ -307,14 +380,8 @@ def _init_state() -> None:
 
     if 'beam_sections' not in st.session_state:
         st.session_state['beam_sections'] = [
-            dict(beam_section_id='BEAM_X', bw_mm=300.0, h_mm=500.0, cover_mm=40.0,
-                 fc_MPa=28.0, fy_long_MPa=420.0, fy_trans_MPa=420.0,
-                 n_bars_top=4, db_top_mm=16.0, n_bars_bot=3, db_bot_mm=16.0,
-                 stirrup_db_mm=10.0),
-            dict(beam_section_id='BEAM_Y', bw_mm=300.0, h_mm=450.0, cover_mm=40.0,
-                 fc_MPa=28.0, fy_long_MPa=420.0, fy_trans_MPa=420.0,
-                 n_bars_top=3, db_top_mm=16.0, n_bars_bot=2, db_bot_mm=16.0,
-                 stirrup_db_mm=10.0),
+            _default_beam_section('BEAM_X', bw_mm=300.0, h_mm=500.0, n_top=4, n_bot=3),
+            _default_beam_section('BEAM_Y', bw_mm=300.0, h_mm=450.0, n_top=3, n_bot=2),
         ]
 
     if 'assemblies' not in st.session_state:
@@ -454,14 +521,28 @@ def _draw_beam_section(bsec: dict) -> plt.Figure:
     db_top  = float(bsec['db_top_mm'])
     n_bot   = int(bsec['n_bars_bot'])
     db_bot  = float(bsec['db_bot_mm'])
+    n_top2  = int(bsec.get('n_bars_top2', 0) or 0)
+    db_top2 = float(bsec.get('db_top2_mm', 0) or db_top)
+    n_bot2  = int(bsec.get('n_bars_bot2', 0) or 0)
+    db_bot2 = float(bsec.get('db_bot2_mm', 0) or db_bot)
 
     stir_off  = cover + stir_db / 2.0
     y_top_bar = h - (cover + stir_db + db_top / 2.0)
     y_bot_bar = cover + stir_db + db_bot / 2.0
+    # Second layer sits one clear gap inside the first (ACI 25.2.2).
+    gap_top = db_top / 2.0 + max(ACI_LAYER_CLEAR_SPACING_MM, db_top) + db_top2 / 2.0
+    gap_bot = db_bot / 2.0 + max(ACI_LAYER_CLEAR_SPACING_MM, db_bot) + db_bot2 / 2.0
+    y_top_bar2 = y_top_bar - gap_top
+    y_bot_bar2 = y_bot_bar + gap_bot
     stir_lw   = max(1.0, stir_db / 5.0)
 
     xs_top = _bar_positions(n_top, bw, cover, stir_db, db_top)
     xs_bot = _bar_positions(n_bot, bw, cover, stir_db, db_bot)
+    xs_top2 = _bar_positions(n_top2, bw, cover, stir_db, db_top2) if n_top2 > 0 else []
+    xs_bot2 = _bar_positions(n_bot2, bw, cover, stir_db, db_bot2) if n_bot2 > 0 else []
+
+    _, d_top = beam_tension_geometry(h, cover, stir_db, [(n_top, db_top), (n_top2, db_top2)])
+    _, d_bot = beam_tension_geometry(h, cover, stir_db, [(n_bot, db_bot), (n_bot2, db_bot2)])
 
     fig_w = 4.0
     fig_h = max(3.0, min(fig_w * h / bw + 0.6, 7.5))
@@ -486,9 +567,24 @@ def _draw_beam_section(bsec: dict) -> plt.Figure:
         ax.add_patch(mpatches.Circle((x, y_top_bar), db_top / 2, fc=bc, ec=be, lw=0.5, zorder=3))
     for x in xs_bot:
         ax.add_patch(mpatches.Circle((x, y_bot_bar), db_bot / 2, fc=bc, ec=be, lw=0.5, zorder=3))
+    for x in xs_top2:
+        ax.add_patch(mpatches.Circle((x, y_top_bar2), db_top2 / 2, fc=bc, ec=be, lw=0.5, zorder=3))
+    for x in xs_bot2:
+        ax.add_patch(mpatches.Circle((x, y_bot_bar2), db_bot2 / 2, fc=bc, ec=be, lw=0.5, zorder=3))
 
     arr_kw = dict(arrowstyle='<->', color='#444444', lw=0.8)
     txt_kw = dict(fontsize=7, color='#444444')
+
+    # d to the tension-steel centroid — the depth the capacity actually uses.
+    d_kw = dict(arrowstyle='<->', color='#b3261a', lw=0.8)
+    x_d = bw * 0.5
+    ax.annotate('', xy=(x_d, h), xytext=(x_d, h - d_bot),
+                arrowprops=d_kw, annotation_clip=False)
+    ax.text(x_d + bw * 0.03, h - d_bot / 2, f'd⁺ = {d_bot:.0f}',
+            ha='left', va='center', fontsize=7, color='#b3261a')
+    if n_top2 > 0 or n_bot2 > 0:
+        ax.text(bw / 2, h + pad * 0.15, f'd⁻ = {d_top:.0f} mm',
+                ha='center', va='bottom', fontsize=7, color='#b3261a')
 
     y_ann = -pad * 0.75
     ax.annotate('', xy=(bw, y_ann), xytext=(0, y_ann),
@@ -560,12 +656,18 @@ def _write_column_sections_csv(path: Path) -> None:
 
 
 def _write_beam_sections_csv(path: Path) -> None:
-    rows = st.session_state['beam_sections']
+    rows = [dict(b) for b in st.session_state['beam_sections']]
     if not rows:
         rows = [dict(beam_section_id='_NONE', bw_mm=200, h_mm=400, cover_mm=40,
                      fc_MPa=28, fy_long_MPa=420, fy_trans_MPa=420,
                      n_bars_top=2, db_top_mm=12, n_bars_bot=2, db_bot_mm=12,
                      stirrup_db_mm=8)]
+    # The header comes from the first row, so every row needs the same key set even
+    # if some sections predate the second reinforcement layer.
+    for r in rows:
+        for key, fallback in (('n_bars_top2', 0), ('db_top2_mm', r.get('db_top_mm', 16.0)),
+                              ('n_bars_bot2', 0), ('db_bot2_mm', r.get('db_bot_mm', 16.0))):
+            r.setdefault(key, fallback)
     with path.open('w', newline='', encoding='utf-8') as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         w.writeheader()
@@ -917,8 +1019,22 @@ def tab_section() -> None:
                 st.pyplot(_fig, use_container_width=True)
                 plt.close(_fig)
 
+            _c_dup, _c_del = st.columns(2)
+            if _c_dup.button('⧉ Duplicate section', key=f'dup_csec_{i}',
+                             use_container_width=True,
+                             help='Insert a full copy right below, with a new section ID.'):
+                clone = copy.deepcopy(sec)
+                clone['section_id'] = _unique_id(
+                    sec.get('section_id', 'COL_SEC'),
+                    [s['section_id'] for s in st.session_state['column_sections']],
+                )
+                st.session_state['column_sections'].insert(i + 1, clone)
+                _resync_libraries()
+                st.rerun()
+
             if len(sections) > 1:
-                if st.button(f'🗑 Remove section {i + 1}', key=f'del_csec_{i}'):
+                if _c_del.button(f'🗑 Remove section {i + 1}', key=f'del_csec_{i}',
+                                 use_container_width=True):
                     st.session_state['column_sections'].pop(i)
                     remaining = [s['section_id'] for s in st.session_state['column_sections']]
                     for asm in st.session_state['assemblies']:
@@ -927,17 +1043,54 @@ def tab_section() -> None:
                         for adj_key in ('top_other_col_id', 'bottom_other_col_id'):
                             if asm.get(adj_key) not in remaining and asm.get(adj_key) not in ('same', 'none'):
                                 asm[adj_key] = 'same'
+                    _resync_libraries()
                     st.rerun()
 
     if st.button('➕ Add column section'):
         n = len(sections) + 1
         st.session_state['column_sections'].append(_default_column_section(f'COL_SEC_{n}'))
+        _resync_libraries()
         st.rerun()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Tab 2 – Beam Sections (library)
 # ─────────────────────────────────────────────────────────────────────────────
+
+def _render_beam_rho_panel(bsec: dict) -> None:
+    """Live ACI flexural-reinforcement feedback for the beam being edited.
+
+    Calls straight into `aci_beam_checks`, the same module the solver uses, so the
+    numbers shown here and the rows written to column_checks.csv cannot drift apart.
+    """
+    summary = beam_section_summary(bsec)
+    rows = []
+    for face_label, face_key in (('Top (hogging)', 'top'), ('Bottom (sagging)', 'bottom')):
+        s = summary[face_key]
+        over_max = s['rho'] > ACI_BEAM_RHO_MAX
+        if not s['ok_min']:
+            verdict = f"🔴 NG — short by {s['As_min_mm2'] - s['As_mm2']:,.0f} mm²"
+        elif over_max:
+            verdict = f'🔴 NG — ρ over {ACI_BEAM_RHO_MAX:.3f}'
+        else:
+            verdict = '🟢 OK'
+        rows.append({
+            'Face': face_label,
+            'd [mm]': f"{s['d_mm']:,.1f}",
+            'As provided [mm²]': f"{s['As_mm2']:,.0f}",
+            'As,min [mm²]': f"{s['As_min_mm2']:,.0f}",
+            'ρ': f"{s['rho']:.4f}",
+            'Status': verdict,
+        })
+
+    st.markdown('**ACI flexural reinforcement check**')
+    st.dataframe(rows, hide_index=True, use_container_width=True)
+    st.caption(
+        "As,min = max(0.25·√f'c·bw·d / fy, 1.4·bw·d / fy) per **ACI 9.6.1.2**; "
+        f"ρ ≤ {ACI_BEAM_RHO_MAX:.3f} per **ACI 18.6.3.1**. "
+        'd is measured to the centroid of the tension steel, so a second layer reduces it.'
+    )
+
 
 def tab_beams() -> None:
     st.subheader('Beam Section Library')
@@ -984,40 +1137,87 @@ def tab_beams() -> None:
                     'fy_trans [MPa]', value=float(bsec['fy_trans_MPa']), min_value=200.0, step=10.0, key=f'bfyt_{i}',
                 )
                 st.markdown('**Top reinforcement** (hogging)')
-                ct1, ct2 = st.columns(2)
+                ct1, ct2, ct3, ct4 = st.columns(4)
                 bsec['n_bars_top'] = ct1.number_input(
-                    'n bars top', value=int(bsec['n_bars_top']), min_value=2, step=1, key=f'ntop_{i}',
+                    'n bars top — layer 1', value=int(bsec['n_bars_top']), min_value=2, step=1,
+                    key=f'ntop_{i}',
                     help='**ACI 18.6.3.1** — ≥ 2 continuous. Controls Mpr⁻.',
                 )
                 bsec['db_top_mm'] = ct2.number_input(
-                    'db top [mm]', value=float(bsec['db_top_mm']), min_value=6.0, step=2.0, key=f'dbtop_{i}',
+                    'db top L1 [mm]', value=float(bsec['db_top_mm']), min_value=6.0, step=2.0,
+                    key=f'dbtop_{i}',
                 )
+                bsec['n_bars_top2'] = ct3.number_input(
+                    'n bars top — layer 2', value=int(bsec.get('n_bars_top2', 0) or 0),
+                    min_value=0, step=1, key=f'ntop2_{i}',
+                    help='0 = single layer. A second layer pulls the centroid in and reduces d.',
+                )
+                bsec['db_top2_mm'] = ct4.number_input(
+                    'db top L2 [mm]', value=float(bsec.get('db_top2_mm', 0) or bsec['db_top_mm']),
+                    min_value=6.0, step=2.0, key=f'dbtop2_{i}',
+                    disabled=int(bsec.get('n_bars_top2', 0) or 0) == 0,
+                )
+
                 st.markdown('**Bottom reinforcement** (sagging)')
-                cb1, cb2 = st.columns(2)
+                cb1, cb2, cb3, cb4 = st.columns(4)
                 bsec['n_bars_bot'] = cb1.number_input(
-                    'n bars bottom', value=int(bsec['n_bars_bot']), min_value=2, step=1, key=f'nbot_{i}',
+                    'n bars bottom — layer 1', value=int(bsec['n_bars_bot']), min_value=2, step=1,
+                    key=f'nbot_{i}',
                     help='**ACI 18.6.3.2** — Positive Mn at face ≥ ½ max negative Mn along span.',
                 )
                 bsec['db_bot_mm'] = cb2.number_input(
-                    'db bottom [mm]', value=float(bsec['db_bot_mm']), min_value=6.0, step=2.0, key=f'dbbot_{i}',
+                    'db bottom L1 [mm]', value=float(bsec['db_bot_mm']), min_value=6.0, step=2.0,
+                    key=f'dbbot_{i}',
                 )
+                bsec['n_bars_bot2'] = cb3.number_input(
+                    'n bars bottom — layer 2', value=int(bsec.get('n_bars_bot2', 0) or 0),
+                    min_value=0, step=1, key=f'nbot2_{i}',
+                    help='0 = single layer.',
+                )
+                bsec['db_bot2_mm'] = cb4.number_input(
+                    'db bottom L2 [mm]', value=float(bsec.get('db_bot2_mm', 0) or bsec['db_bot_mm']),
+                    min_value=6.0, step=2.0, key=f'dbbot2_{i}',
+                    disabled=int(bsec.get('n_bars_bot2', 0) or 0) == 0,
+                )
+
+                _render_beam_rho_panel(bsec)
             with _col_sketch:
                 st.caption('Preview')
                 _fig = _draw_beam_section(bsec)
                 st.pyplot(_fig, use_container_width=True)
                 plt.close(_fig)
 
-            if st.button(f'🗑 Remove section {i+1}', key=f'del_bsec_{i}'):
-                st.session_state['beam_sections'].pop(i)
+            _b_dup, _b_del = st.columns(2)
+            if _b_dup.button('⧉ Duplicate section', key=f'dup_bsec_{i}',
+                             use_container_width=True,
+                             help='Insert a full copy right below, with a new section ID.'):
+                clone = copy.deepcopy(bsec)
+                clone['beam_section_id'] = _unique_id(
+                    bsec.get('beam_section_id', 'BEAM'),
+                    [b['beam_section_id'] for b in st.session_state['beam_sections']],
+                )
+                st.session_state['beam_sections'].insert(i + 1, clone)
+                _resync_libraries()
                 st.rerun()
+
+            if len(beam_sections) > 1:
+                if _b_del.button(f'🗑 Remove section {i+1}', key=f'del_bsec_{i}',
+                                 use_container_width=True):
+                    st.session_state['beam_sections'].pop(i)
+                    # Beam faces still pointing at the deleted section would make
+                    # assemble_column_properties raise on the next run, so release them.
+                    remaining = {b['beam_section_id'] for b in st.session_state['beam_sections']}
+                    for asm in st.session_state['assemblies']:
+                        for face in asm.get('beam_faces', {}).values():
+                            if face.get('section_id') not in remaining:
+                                face['section_id'] = 'none'
+                    _resync_libraries()
+                    st.rerun()
 
     if st.button('➕ Add beam section'):
         n = len(st.session_state['beam_sections']) + 1
-        st.session_state['beam_sections'].append(
-            dict(beam_section_id=f'BEAM_{n}', bw_mm=300.0, h_mm=500.0, cover_mm=40.0,
-                 fc_MPa=28.0, fy_long_MPa=420.0, fy_trans_MPa=420.0,
-                 n_bars_top=4, db_top_mm=16.0, n_bars_bot=3, db_bot_mm=16.0, stirrup_db_mm=10.0)
-        )
+        st.session_state['beam_sections'].append(_default_beam_section(f'BEAM_{n}'))
+        _resync_libraries()
         st.rerun()
 
 
@@ -1622,85 +1822,170 @@ def _render_asm_beams(asm: dict, i: int) -> None:
             st.divider()
 
 
+LC_COLUMNS = ['load_case', 'Pu_kN', 'Mux_kNm', 'Muy_kNm', 'Vux_kN', 'Vuy_kN',
+              'RotX', 'RotY', 'damage_state']
+
+
+def _render_lc_import_panel(asm: dict, i: int) -> None:
+    """Upload a file or paste a table to fill the load cases in one go."""
+    with st.expander('⬆ Import load cases (file or paste)', expanded=False):
+        st.caption(
+            'Accepts this app\'s own columns (load_case, Pu_kN, Mux_kNm, Muy_kNm, '
+            'Vux_kN, Vuy_kN) **or** a raw ETABS "Element Forces - Columns" export '
+            '(Story, Combo, Station, P, V2, V3, M2, M3) — the format is detected '
+            'automatically.'
+        )
+
+        up = st.file_uploader(
+            'File (.csv, .txt, .xlsx)', type=['csv', 'txt', 'xlsx', 'xlsm'],
+            key=f'asm_{i}_lc_file',
+            help='An ETABS export can be uploaded exactly as it comes out.',
+        )
+        pasted = st.text_area(
+            '…or paste a table copied from Excel / ETABS',
+            key=f'asm_{i}_lc_paste', height=120,
+            placeholder='load_case\tPu_kN\tMux_kNm\tMuy_kNm\tVux_kN\tVuy_kN\n'
+                        '1.2D+1.6L\t1500\t120\t80\t45\t30',
+        )
+
+        opt1, opt2, opt3 = st.columns([1.2, 1, 1])
+        mode = opt1.radio('On import', ['Replace all', 'Append'], horizontal=True,
+                          key=f'asm_{i}_lc_mode')
+        ends_only = opt2.checkbox(
+            'Member ends only', key=f'asm_{i}_lc_ends',
+            help='ETABS only — drop intermediate stations. Moment varies linearly '
+                 'between the ends and axial barely moves, so they never govern.',
+        )
+        swap = opt3.checkbox(
+            'Swap x / y axes', key=f'asm_{i}_lc_swap',
+            help='ETABS only — use if the section is rotated relative to the model, '
+                 'so M3 should drive Muy instead of Mux. The moment always keeps its '
+                 'matching shear.',
+        )
+
+        payload: bytes | str | None = None
+        fname = ''
+        if up is not None:
+            payload, fname = up.getvalue(), up.name
+        elif pasted.strip():
+            payload = pasted
+
+        if payload is None:
+            return
+
+        try:
+            cases, report = import_load_cases(payload, fname, ends_only=ends_only,
+                                              swap_axes=swap)
+        except LoadImportError as exc:
+            st.error(str(exc))
+            return
+        except Exception as exc:                                # noqa: BLE001
+            st.error(f'Could not read the table: {exc}')
+            return
+
+        bits = [f"**{report['format'].upper()}** format", f"{report['cases']} load cases"]
+        if report['duplicates_dropped']:
+            bits.append(f"{report['duplicates_dropped']} duplicate rows dropped")
+        if report['renamed']:
+            bits.append(f"{report['renamed']} names made unique")
+        if report.get('stories'):
+            bits.append(f"stories: {', '.join(report['stories'])}")
+        st.success(' · '.join(bits))
+
+        st.caption('Preview — first 5 cases')
+        st.dataframe([{k: c[k] for k in LC_COLUMNS} for c in cases[:5]],
+                     hide_index=True, use_container_width=True)
+
+        verb = 'Replace' if mode == 'Replace all' else 'Append'
+        if st.button(f'📥 {verb} {len(cases)} load cases', key=f'asm_{i}_lc_apply',
+                     type='primary'):
+            if mode == 'Replace all':
+                asm['load_cases'] = cases
+            else:
+                asm['load_cases'] = asm['load_cases'] + cases
+                _dedupe_case_names(asm['load_cases'])
+            _resync_libraries()
+            st.rerun()
+
+
+def _dedupe_case_names(cases: list[dict]) -> None:
+    """Keep load-case names unique after appending onto existing ones."""
+    taken: set[str] = set()
+    for case in cases:
+        name = str(case.get('load_case', '') or 'CASE').strip()
+        if name in taken:
+            n = 2
+            while f'{name}__{n}' in taken:
+                n += 1
+            name = f'{name}__{n}'
+        taken.add(name)
+        case['load_case'] = name
+
+
+def _lc_grid(asm: dict, i: int) -> None:
+    """Spreadsheet-style editor for the load cases — scales to thousands of rows."""
+    import pandas as pd
+
+    rows = [{k: lc.get(k, _DEFAULT_LC[k]) for k in LC_COLUMNS} for lc in asm['load_cases']]
+    df = pd.DataFrame(rows, columns=LC_COLUMNS)
+
+    num = dict(format='%.2f', step=1.0)
+    edited = st.data_editor(
+        df, key=f'asm_{i}_lc_grid', num_rows='dynamic', use_container_width=True,
+        height=min(420, 80 + 35 * max(len(rows), 2)),
+        column_config={
+            'load_case':    st.column_config.TextColumn('Load case', required=True, width='medium'),
+            'Pu_kN':        st.column_config.NumberColumn('Pu [kN]', help='Positive = compression.', **num),
+            'Mux_kNm':      st.column_config.NumberColumn('Mux [kN·m]', **num),
+            'Muy_kNm':      st.column_config.NumberColumn('Muy [kN·m]', **num),
+            'Vux_kN':       st.column_config.NumberColumn('Vux [kN]', **num),
+            'Vuy_kN':       st.column_config.NumberColumn('Vuy [kN]', **num),
+            'RotX':         st.column_config.NumberColumn('RotX [rad]', format='%.5f', step=0.001),
+            'RotY':         st.column_config.NumberColumn('RotY [rad]', format='%.5f', step=0.001),
+            'damage_state': st.column_config.SelectboxColumn('Damage', options=['IO', 'LS', 'CP'], width='small'),
+        },
+    )
+
+    # Write the grid back so Save / Run see the edits. Rows the user just added come
+    # back with NaN/None, so every field falls back to its default.
+    out: list[dict] = []
+    for n, record in enumerate(edited.to_dict('records'), start=1):
+        case = dict(_DEFAULT_LC)
+        for key in LC_COLUMNS:
+            val = record.get(key)
+            if val is None or (isinstance(val, float) and math.isnan(val)):
+                continue
+            case[key] = str(val) if key in ('load_case', 'damage_state') else float(val)
+        case['load_case'] = case['load_case'].strip() or f'U{n}'
+        if case['damage_state'] not in ('IO', 'LS', 'CP'):
+            case['damage_state'] = 'CP'
+        out.append(case)
+    asm['load_cases'] = out
+
+
 def _render_asm_loads(asm: dict, i: int) -> None:
     st.caption(
         'Factored demand values per load combination. '
         'RotX / RotY are plastic chord rotations from nonlinear analysis '
         '(compared to ASCE 41 Table 10-8 acceptance criteria).'
     )
+
+    _render_lc_import_panel(asm, i)
+    _lc_grid(asm, i)
+
     load_cases: list[dict] = asm['load_cases']
+    st.caption(f'{len(load_cases)} load case(s). Edit cells directly, or use the row '
+               'controls to add and delete.')
 
-    for j, lc in enumerate(load_cases):
-        label = lc.get('load_case', f'Case {j+1}')
-        with st.expander(f'**{label}**', expanded=(j == 0)):
-            _lc_form, _lc_diag = st.columns([3, 2])
-            with _lc_diag:
-                st.caption('Force diagram')
-                _fig_lc = _draw_asm_loads_diagram(asm, lc)
-                st.pyplot(_fig_lc, use_container_width=True)
-                plt.close(_fig_lc)
-            with _lc_form:
-                c1, c2 = st.columns([3, 1])
-                lc['load_case'] = c1.text_input(
-                    'Load case name', value=lc['load_case'], key=f'asm_{i}_lc_{j}_name',
-                    help='Label (e.g. "1.2D+1.6L", "RSA_X+0.3Y+0.5D").',
-                )
-                ds_opts = ['IO', 'LS', 'CP']
-                ds_idx = ds_opts.index(lc['damage_state']) if lc['damage_state'] in ds_opts else 2
-                lc['damage_state'] = c2.selectbox(
-                    'Damage state', ds_opts, index=ds_idx, key=f'asm_{i}_lc_{j}_ds',
-                    help=(
-                        '**ASCE 41 §2.4.1** — Performance level:\n'
-                        '- **IO**: θ_IO = 0.10 × θ_b\n'
-                        '- **LS**: θ_LS = 0.50 × θ_b\n'
-                        '- **CP**: θ_CP = 0.70 × θ_b'
-                    ),
-                )
-                c3, c4, c5, c6, c7 = st.columns(5)
-                lc['Pu_kN'] = c3.number_input(
-                    'Pu [kN]', value=float(lc['Pu_kN']), step=100.0,
-                    key=f'asm_{i}_lc_{j}_pu',
-                    help='Factored axial. **Positive = compression**. Affects φ factor and Vc.',
-                )
-                lc['Mux_kNm'] = c4.number_input(
-                    'Mux [kN·m]', value=float(lc['Mux_kNm']), step=50.0,
-                    key=f'asm_{i}_lc_{j}_mux',
-                    help='Factored moment about x-axis. Compared to φMn,x(Pu).',
-                )
-                lc['Muy_kNm'] = c5.number_input(
-                    'Muy [kN·m]', value=float(lc['Muy_kNm']), step=50.0,
-                    key=f'asm_{i}_lc_{j}_muy',
-                )
-                lc['Vux_kN'] = c6.number_input(
-                    'Vux [kN]', value=float(lc['Vux_kN']), step=10.0,
-                    key=f'asm_{i}_lc_{j}_vux',
-                    help='Factored shear x. Vc may be zeroed per ACI 18.7.6.2.',
-                )
-                lc['Vuy_kN'] = c7.number_input(
-                    'Vuy [kN]', value=float(lc['Vuy_kN']), step=10.0,
-                    key=f'asm_{i}_lc_{j}_vuy',
-                )
-                cr1, cr2 = st.columns(2)
-                lc['RotX'] = cr1.number_input(
-                    'RotX [rad]', value=float(lc['RotX']), format='%.5f', step=0.001,
-                    key=f'asm_{i}_lc_{j}_rotx',
-                    help='**ASCE 41 §10.4.2.2** — Plastic chord rotation demand about x from nonlinear analysis.',
-                )
-                lc['RotY'] = cr2.number_input(
-                    'RotY [rad]', value=float(lc['RotY']), format='%.5f', step=0.001,
-                    key=f'asm_{i}_lc_{j}_roty',
-                )
-                if st.button(f'🗑 Remove case {j+1}', key=f'asm_{i}_del_lc_{j}'):
-                    asm['load_cases'].pop(j)
-                    st.rerun()
-
-    if st.button('➕ Add load case', key=f'asm_{i}_add_lc'):
-        n = len(load_cases) + 1
-        asm['load_cases'].append(
-            dict(load_case=f'U{n}', Pu_kN=0.0, Mux_kNm=0.0, Muy_kNm=0.0,
-                 Vux_kN=0.0, Vuy_kN=0.0, RotX=0.0, RotY=0.0, damage_state='CP')
-        )
-        st.rerun()
+    # One force diagram for a chosen case: drawing one per case does not scale past a
+    # handful, and with an ETABS import there can be over a thousand.
+    if load_cases:
+        names = [lc['load_case'] for lc in load_cases]
+        sel = st.selectbox('Force diagram for', names, key=f'asm_{i}_lc_diag_pick')
+        chosen = next((lc for lc in load_cases if lc['load_case'] == sel), load_cases[0])
+        _fig_lc = _draw_asm_loads_diagram(asm, chosen)
+        st.pyplot(_fig_lc, use_container_width=False)
+        plt.close(_fig_lc)
 
 
 def tab_assembly() -> None:
@@ -1733,15 +2018,33 @@ def tab_assembly() -> None:
             with sub_loads:
                 _render_asm_loads(asm, i)
 
+            _a_dup, _a_del = st.columns(2)
+            if _a_dup.button('⧉ Duplicate instance', key=f'dup_asm_{i}',
+                             use_container_width=True,
+                             help='Copy section assignment, beam faces and every load case.'):
+                # deepcopy is essential: beam_faces and load_cases are nested, and a
+                # shallow copy would leave the clone sharing the original's loads.
+                clone = copy.deepcopy(asm)
+                clone['col_id'] = _unique_id(
+                    asm.get('col_id', 'COL'),
+                    [a['col_id'] for a in st.session_state['assemblies']],
+                )
+                st.session_state['assemblies'].insert(i + 1, clone)
+                _resync_libraries()
+                st.rerun()
+
             if len(assemblies) > 1:
-                if st.button(f'🗑 Remove instance {i + 1}', key=f'del_asm_{i}'):
+                if _a_del.button(f'🗑 Remove instance {i + 1}', key=f'del_asm_{i}',
+                                 use_container_width=True):
                     st.session_state['assemblies'].pop(i)
+                    _resync_libraries()
                     st.rerun()
 
     if st.button('➕ Add column instance'):
         n = len(assemblies) + 1
         first_sec = sec_ids[0] if sec_ids else 'COL_SEC_1'
         st.session_state['assemblies'].append(_default_assembly(f'COL_{n}', first_sec))
+        _resync_libraries()
         st.rerun()
 
 
@@ -2076,7 +2379,7 @@ def main() -> None:
             st.image(str(logo_path), use_container_width=True)
 
     st.warning(
-        '**⚠️ Beta version — not extensively validated.**  '
+        f'**⚠️ Beta v{__version__} — not extensively validated.**  '
         'This application is under active development and **has not been exhaustively validated**. '
         'Results must be reviewed and verified by a qualified structural engineer '
         'before use in any real project. '
@@ -2148,7 +2451,7 @@ def main() -> None:
     <br>
     <span style="font-size:0.72rem;">
         RC Column Verification Tool &mdash;
-        ACI&nbsp;318-25&nbsp;/&nbsp;ASCE&nbsp;41 &mdash; Beta version
+        ACI&nbsp;318-25&nbsp;/&nbsp;ASCE&nbsp;41 &mdash; Beta v""" + __version__ + """
     </span>
 </div>
 """, unsafe_allow_html=True)

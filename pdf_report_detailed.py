@@ -60,6 +60,7 @@ from constants import (
 )
 from constants import ACI_RHO_LONG_MAX_SMF
 from frame_types import GRAVITY, IMF, OMF, SMF, frame_class
+from version import __version__
 
 # ── Unicode font ──────────────────────────────────────────────────────────────
 def _register_fonts() -> tuple[str, str]:
@@ -1297,7 +1298,8 @@ def _make_on_page(logo_path: str | None, pry_name: str, column_id: str):
         canvas.drawCentredString(
             _W / 2, 5*mm,
             '© 2026 Torrefuerte-Estructural · www.torrefuerte.ec · '
-            'Beta version — not extensively validated · use under engineer\'s responsibility',
+            f'Beta v{__version__} — not extensively validated · '
+            'use under engineer\'s responsibility',
         )
         canvas.restoreState()
     return on_page

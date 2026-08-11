@@ -1,7 +1,7 @@
 """
 Unit tests for aci_transverse_checks.py helper functions.
 
-Values are verified against ACI 318-22 clauses cited inline.
+Values are verified against ACI 318-25 clauses cited inline.
 """
 
 import pytest

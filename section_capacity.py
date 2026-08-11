@@ -7,6 +7,7 @@ from constants import (
     ACI_ALPHA1,
     ACI_BETA1_FC_PIVOT, ACI_BETA1_FC_STEP, ACI_BETA1_MAX, ACI_BETA1_MIN, ACI_BETA1_SLOPE,
     ACI_ECU,
+    ACI_LAYER_CLEAR_SPACING_MM,
     ACI_ES_MPA,
     ACI_FYE_FACTOR,
     ACI_PHI_COMPRESSION, ACI_PHI_JOINT, ACI_PHI_JOINT_NONSMF, ACI_PHI_SHEAR, ACI_PHI_TENSION, ACI_PHI_TRANSITION_STRAIN,
@@ -20,6 +21,45 @@ BEAM_PREFIXES = ['beam_top_x', 'beam_bottom_x', 'beam_top_y', 'beam_bottom_y']
 
 def steel_area_mm2(db_mm: float) -> float:
     return math.pi * db_mm ** 2 / 4.0
+
+
+def beam_tension_geometry(h_mm: float, cover_mm: float, stirrup_db_mm: float,
+                          layers: List[tuple[float, float]]) -> tuple[float, float]:
+    """Total tension steel and effective depth for a beam face armed in one or two layers.
+
+    ``layers`` is ordered from the extreme fibre inwards as ``[(n_bars, db_mm), ...]``;
+    entries with no bars or no diameter are ignored, so a single-layer face is just
+    ``[(n, db), (0, 0)]``.
+
+    The first layer sits at ``cover + stirrup_db + db1/2`` from the face.  Each further
+    layer clears the previous one by ``max(25 mm, db_previous)`` per ACI 25.2.2.  The
+    effective depth is measured to the centroid of all the tension bars, so a second
+    layer correctly pulls ``d`` in.
+
+    Returns ``(As_total_mm2, d_mm)``; ``d`` falls back to ``h - cover`` when there is no
+    steel, which keeps callers from dividing by zero.
+    """
+    base = cover_mm + stirrup_db_mm
+    as_total = 0.0
+    moment = 0.0          # sum of As_i * y_i, measured from the tension face
+    y_prev = 0.0
+    db_prev = 0.0
+
+    for n_bars, db in layers:
+        if n_bars <= 0.0 or db <= 0.0:
+            continue
+        area = n_bars * steel_area_mm2(db)
+        if as_total == 0.0:
+            y = base + db / 2.0
+        else:
+            y = y_prev + db_prev / 2.0 + max(ACI_LAYER_CLEAR_SPACING_MM, db_prev) + db / 2.0
+        as_total += area
+        moment += area * y
+        y_prev, db_prev = y, db
+
+    if as_total <= 0.0:
+        return 0.0, max(h_mm - cover_mm, 0.0)
+    return as_total, max(h_mm - moment / as_total, 0.0)
 
 
 def is_expected_basis(row: Dict[str, object]) -> bool:
@@ -223,6 +263,11 @@ def _beam_side_strength(face: str, side: str, row: Dict[str, object]) -> Dict[st
     db_top = float(row.get(f'{prefix}_db_top_mm', 0.0) or 0.0)
     n_bot = float(row.get(f'{prefix}_n_bars_bot', 0.0) or 0.0)
     db_bot = float(row.get(f'{prefix}_db_bot_mm', 0.0) or 0.0)
+    # Optional second layer; absent in projects saved before layered beams existed.
+    n_top2 = float(row.get(f'{prefix}_n_bars_top2', 0.0) or 0.0)
+    db_top2 = float(row.get(f'{prefix}_db_top2_mm', 0.0) or 0.0)
+    n_bot2 = float(row.get(f'{prefix}_n_bars_bot2', 0.0) or 0.0)
+    db_bot2 = float(row.get(f'{prefix}_db_bot2_mm', 0.0) or 0.0)
     fc = float(row.get(f'{prefix}_fc_MPa', row['fc_MPa']) or 0.0)
     fy = float(row.get(f'{prefix}_fy_long_MPa', row['fy_long_MPa']) or 0.0)
     ln_m = float(row.get(f'{prefix}_ln_mm', 0.0) or 0.0) / 1000.0
@@ -234,23 +279,26 @@ def _beam_side_strength(face: str, side: str, row: Dict[str, object]) -> Dict[st
     section_id = str(row.get(f'{prefix}_section_id', '') or '').strip()
     active = bool(section_id and section_id.lower() not in {'none', 'na', 'null', '0'} and bw > 0.0 and h > 0.0)
 
-    As_top = n_top * steel_area_mm2(db_top)
-    As_bot = n_bot * steel_area_mm2(db_bot)
+    # Effective depth is measured to the centroid of the tension steel, so a second
+    # layer reduces d for that face (ACI 25.2.2 governs the gap between layers).
+    As_top, d_top = beam_tension_geometry(h, cover, stirrup_db_mm,
+                                          [(n_top, db_top), (n_top2, db_top2)])
+    As_bot, d_bot = beam_tension_geometry(h, cover, stirrup_db_mm,
+                                          [(n_bot, db_bot), (n_bot2, db_bot2)])
 
-    def beam_Mn(As_tension_mm2: float, fy_eff: float) -> tuple[float, float, float]:
+    def beam_Mn(As_tension_mm2: float, d: float, fy_eff: float) -> tuple[float, float, float]:
         if bw <= 0.0 or h <= 0.0 or As_tension_mm2 <= 0.0:
             return 0.0, 0.0, 0.0
         a = As_tension_mm2 * fy_eff / max(ACI_ALPHA1 * fc * bw, 1e-9)
-        d = h - cover
         jd = max(d - a / 2.0, 0.0)
         Mn = As_tension_mm2 * fy_eff * jd / 1e6
         T = As_tension_mm2 * fy_eff / 1e3
         return Mn, jd, T
 
-    Mn_pos, jd_pos, T_pos = beam_Mn(As_bot, fy)
-    Mn_neg, jd_neg, T_neg = beam_Mn(As_top, fy)
-    Mpr_pos, jd_prob_pos, Tpr_pos = beam_Mn(As_bot, ACI_FYE_FACTOR * fy)
-    Mpr_neg, jd_prob_neg, Tpr_neg = beam_Mn(As_top, ACI_FYE_FACTOR * fy)
+    Mn_pos, jd_pos, T_pos = beam_Mn(As_bot, d_bot, fy)
+    Mn_neg, jd_neg, T_neg = beam_Mn(As_top, d_top, fy)
+    Mpr_pos, jd_prob_pos, Tpr_pos = beam_Mn(As_bot, d_bot, ACI_FYE_FACTOR * fy)
+    Mpr_neg, jd_prob_neg, Tpr_neg = beam_Mn(As_top, d_top, ACI_FYE_FACTOR * fy)
     joint_Mn = max(Mn_pos, Mn_neg)
     joint_Mpr = max(Mpr_pos, Mpr_neg)
     joint_Tpr = max(Tpr_pos, Tpr_neg)
@@ -265,6 +313,10 @@ def _beam_side_strength(face: str, side: str, row: Dict[str, object]) -> Dict[st
         'bw_mm': bw, 'h_mm': h, 'cover_mm': cover,
         'n_bars_top': n_top, 'db_top_mm': db_top, 'As_top_mm2': As_top,
         'n_bars_bot': n_bot, 'db_bot_mm': db_bot, 'As_bot_mm2': As_bot,
+        'n_bars_top2': n_top2, 'db_top2_mm': db_top2,
+        'n_bars_bot2': n_bot2, 'db_bot2_mm': db_bot2,
+        'd_top_mm': d_top, 'd_bot_mm': d_bot,
+        'fc_MPa': fc, 'fy_long_MPa': fy,
         'Mn_pos_kNm': Mn_pos, 'Mn_neg_kNm': Mn_neg,
         'Mpr_pos_kNm': Mpr_pos, 'Mpr_neg_kNm': Mpr_neg,
         'Tn_pos_kN': T_pos, 'Tn_neg_kN': T_neg,
@@ -298,6 +350,10 @@ def compute_beam_actions(row: Dict[str, object]) -> Dict[str, float]:
         data[f'{face}_stirrup_db_mm'] = min([float(s['stirrup_db_mm']) for s in active], default=0.0)
         data[f'{face}_n_bars_top'] = sum(float(s['n_bars_top']) for s in active)
         data[f'{face}_n_bars_bot'] = sum(float(s['n_bars_bot']) for s in active)
+        data[f'{face}_n_bars_top2'] = sum(float(s['n_bars_top2']) for s in active)
+        data[f'{face}_n_bars_bot2'] = sum(float(s['n_bars_bot2']) for s in active)
+        data[f'{face}_d_top_mm'] = min([float(s['d_top_mm']) for s in active], default=0.0)
+        data[f'{face}_d_bot_mm'] = min([float(s['d_bot_mm']) for s in active], default=0.0)
         data[f'{face}_As_top_mm2'] = sum(float(s['As_top_mm2']) for s in active)
         data[f'{face}_As_bot_mm2'] = sum(float(s['As_bot_mm2']) for s in active)
         data[f'{face}_Mn_pos_kNm'] = sum(float(s['Mn_pos_kNm']) for s in active)

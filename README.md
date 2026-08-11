@@ -11,6 +11,8 @@ A structural verification tool for reinforced concrete columns under seismic loa
 3. [Installation](#installation)
 4. [Quick Start](#quick-start)
 5. [Streamlit GUI](#streamlit-gui)
+   - [Tabs](#tabs)
+   - [Load combinations](#load-combinations)
 6. [CLI Arguments](#cli-arguments)
 7. [Input Files](#input-files)
    - [Column Sections CSV](#1-column-sections-csv)
@@ -30,6 +32,7 @@ A structural verification tool for reinforced concrete columns under seismic loa
    - [ACI 318-25: Flexure and Axial Capacity](#aci-318-25-flexure-and-axial-capacity)
    - [ACI 318-25: Seismic Shear](#aci-318-25-seismic-shear)
    - [ACI 318-25: Strong Column Weak Beam](#aci-318-25-strong-column-weak-beam)
+   - [ACI 318-25: Beam Flexural Reinforcement](#aci-318-25-beam-flexural-reinforcement)
    - [ACI 318-25: Joint Shear](#aci-318-25-joint-shear)
    - [ACI 318-25: Gravity Columns (18.14.3)](#aci-318-25-gravity-columns-18143)
    - [ASCE 41: Plastic Rotation Acceptance Criteria](#asce-41-plastic-rotation-acceptance-criteria)
@@ -59,6 +62,7 @@ RC Column Checker takes a **project `.json` file** (the GUI save format) or four
 - **Python 3.11 or later** (required — ReportLab uses `hashlib` features introduced in 3.11)
 - `matplotlib`
 - `numpy`
+- `openpyxl` — reading `.xlsx` load-case imports (e.g. raw ETABS exports)
 - `pandas`
 - `reportlab` — PDF report generation (pure Python, no system dependencies)
 - `streamlit` — web GUI
@@ -158,10 +162,33 @@ Streamlit opens a browser tab automatically (default `http://localhost:8501`). S
 | Tab | Purpose |
 |---|---|
 | **Column Section** | Define column cross-sections: dimensions, materials, longitudinal reinforcement (bar count and diameter per face), and transverse reinforcement (hoop type, diameter, spacing, hook angle, crossties). A live cross-section sketch updates in real time alongside the form. |
-| **Beam Sections** | Define beam cross-sections. A live section sketch is shown alongside the form. |
-| **Assembly** | Assemble the column instance: story, frame type, clear height, adjacent column sections, and all eight beam slot assignments (four joint faces × two sides). |
-| **Loads** | Enter factored load combinations (Pu, Mux, Muy, Vux, Vuy, RotX, RotY) and ASCE 41 performance level (IO / LS / CP) per case. |
+| **Beam Sections** | Define beam cross-sections, with top and bottom reinforcement in **one or two layers**. A live section sketch and an **ACI minimum-reinforcement panel** (As,min, ρ and the resulting `d` per face) update as you type. |
+| **Assembly** | Assemble the column instance: story, frame type, clear height, adjacent column sections, all eight beam slot assignments (four joint faces × two sides), and the load combinations. |
 | **Results** | Run the full pipeline and view colour-coded output. Download CSV results, summary PDF, and detailed PDF reports. |
+
+Sections, beam sections and column instances can each be **duplicated** (⧉) or **removed**
+(🗑) from their tab, so a variant that differs in two values does not have to be re-entered
+from scratch. Duplicating a column instance copies its beam faces and all of its load cases.
+
+### Load combinations
+
+Load cases live in the **📋 Load Cases** sub-tab of each column instance, edited in a
+spreadsheet-style grid (add, delete and edit rows in place). The force diagram is drawn for
+one case selected from a dropdown.
+
+Use **⬆ Import load cases** to fill them in bulk — upload a `.csv`, `.txt` or `.xlsx`, or
+paste a block copied from Excel. Two layouts are recognised automatically:
+
+| Layout | Columns |
+|---|---|
+| **Native** | `load_case`, `Pu_kN`, `Mux_kNm`, `Muy_kNm`, `Vux_kN`, `Vuy_kN` (+ optional `RotX`, `RotY`, `damage_state`) |
+| **ETABS** | A raw *Element Forces - Columns* export: `Story`, `Combo`, `Station`, `P`, `V2`, `V3`, `M2`, `M3` |
+
+For an ETABS table the import applies `Pu = −P` (ETABS reports compression as negative) and
+keeps each moment with the shear acting in its own plane — **`(M3, V2) → (Mux, Vux)`** and
+**`(M2, V3) → (Muy, Vuy)`**. Options let you *replace* or *append*, keep only the member-end
+stations, and swap which plane is called `x` if the section is rotated in the model.
+Duplicate rows in the export are dropped and case names are made unique.
 
 ### Report generation
 
@@ -306,11 +333,22 @@ Defines a reusable library of beam cross-sections.
 | `fc_MPa` | float | Concrete compressive strength (MPa) |
 | `fy_long_MPa` | float | Yield strength of longitudinal steel (MPa) |
 | `fy_trans_MPa` | float | Yield strength of transverse steel (MPa) |
-| `n_bars_top` | int | Number of top longitudinal bars |
-| `db_top_mm` | float | Top bar diameter (mm) |
-| `n_bars_bot` | int | Number of bottom longitudinal bars |
-| `db_bot_mm` | float | Bottom bar diameter (mm) |
+| `n_bars_top` | int | Number of top longitudinal bars, first (outer) layer |
+| `db_top_mm` | float | Top bar diameter, first layer (mm) |
+| `n_bars_top2` | int | *Optional.* Top bars in a second layer — `0` or omitted means a single layer |
+| `db_top2_mm` | float | *Optional.* Top bar diameter, second layer (mm) |
+| `n_bars_bot` | int | Number of bottom longitudinal bars, first (outer) layer |
+| `db_bot_mm` | float | Bottom bar diameter, first layer (mm) |
+| `n_bars_bot2` | int | *Optional.* Bottom bars in a second layer |
+| `db_bot2_mm` | float | *Optional.* Bottom bar diameter, second layer (mm) |
 | `stirrup_db_mm` | float | Stirrup bar diameter (mm) |
+
+The four second-layer fields are optional, so CSVs and project files written before
+layered beams existed load unchanged.
+
+**Effective depth.** `d` is measured to the **centroid of the tension steel**, i.e.
+`d = h − (cover + stirrup_db + …)` accounting for every layer, with layers separated by
+`max(25 mm, db)` per **ACI 25.2.2**. A second layer therefore reduces `d` for that face.
 
 ---
 
@@ -536,6 +574,24 @@ For **probable strength**: fye = 1.25 × fy, φ = 1.0.
 
 ---
 
+### ACI 318-25: Beam Flexural Reinforcement
+
+Run for every beam side actually framing into the column, on both the top and bottom face
+(`aci_beam_checks.py`). Check names follow `beam_<face>_<side>_<top|bot>_<check>`.
+
+| Check | Requirement | Clause |
+|---|---|---|
+| `..._as_min` | As ≥ max(0.25·√f'c·bw·d / fy, 1.4·bw·d / fy) | 9.6.1.2 |
+| `..._rho_max` | ρ ≤ 0.025 | 18.6.3.1 |
+| `..._min_continuous_bars` | ≥ 2 continuous bars top and bottom (SMF) | 18.6.3.1 |
+| `..._mpos_over_mneg` | Mn⁺ at the joint face ≥ 0.5 × Mn⁻ at that face (SMF) | 18.6.3.2 |
+
+`d` is measured to the centroid of the tension steel, so it accounts for a second bar layer.
+The same helpers back the live panel in the Beam Sections tab, so the GUI and the solver
+cannot disagree about As,min.
+
+---
+
 ### ACI 318-25: Joint Shear
 
 Vn = αj × √f'c × Aj with the coefficient table and φ selected by frame type:
@@ -579,11 +635,14 @@ rc-column-checker/
 ├── main.py                      # CLI entry point; orchestration, result assembly
 ├── app.py                       # Streamlit GUI
 ├── io_utils.py                  # CSV reading, validation, project-JSON -> CSV conversion
+├── load_import.py               # Batch load-case import: format detection, CSV/TSV/XLSX
+│                                #   parsing, ETABS axis and sign mapping
 ├── geometry_utils.py            # Geometric properties (Ag, Ach, As, hx, rho_s)
 ├── section_capacity.py          # Strain-compatibility, interaction curves, shear/joint
 ├── frame_types.py               # SMF / IMF / OMF / GRAVITY classification
 ├── aci_longitudinal_checks.py   # ACI longitudinal detailing checks
 ├── aci_transverse_checks.py     # ACI transverse detailing checks (per frame type)
+├── aci_beam_checks.py           # ACI beam flexural reinforcement (9.6.1.2, 18.6.3)
 ├── asce41_rotation.py           # ASCE 41 Table 10-8 plastic rotation
 ├── pm_diagram.py                # P-M diagram + cross-section sketch (matplotlib)
 ├── reporting.py                 # LaTeX report assembly

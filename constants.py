@@ -100,6 +100,18 @@ ACI_RHO_S_CIRC_F = 0.35            # Coefficient for expression (f)             
 # ACI 18.14.3.2 — Gravity columns in SDC D/E/F
 ACI_GRAVITY_AXIAL_TRIGGER = 0.35   # Pu > 0.35*Po triggers additional requirements (ACI 18.14.3.2(c))
 
+# ACI 25.2.2 — Clear spacing between horizontal layers of longitudinal bars
+ACI_LAYER_CLEAR_SPACING_MM = 25.0  # Layers at least 25 mm apart, bars aligned    (ACI 25.2.2)
+
+# ACI 9.6.1.2 — Minimum flexural reinforcement of beams
+ACI_BEAM_AS_MIN_SQRT_COEFF = 0.25  # As,min >= 0.25*sqrt(f'c)*bw*d / fy           (ACI 9.6.1.2(a))
+ACI_BEAM_AS_MIN_FLAT_COEFF = 1.4   # As,min >= 1.4*bw*d / fy                      (ACI 9.6.1.2(b))
+
+# ACI 18.6.3 — Longitudinal reinforcement of special moment frame beams
+ACI_BEAM_RHO_MAX = 0.025           # rho <= 0.025 top and bottom                  (ACI 18.6.3.1)
+ACI_BEAM_MIN_CONTINUOUS_BARS = 2   # >= 2 continuous bars top and bottom          (ACI 18.6.3.1)
+ACI_BEAM_MPOS_OVER_MNEG = 0.5      # Mn+ at joint face >= 0.5 * Mn- at that face  (ACI 18.6.3.2)
+
 # ---------------------------------------------------------------------------
 # ASCE 41  — Expected material strength factors (Table 10-1)
 # ---------------------------------------------------------------------------

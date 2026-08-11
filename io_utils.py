@@ -27,6 +27,13 @@ BEAM_SECTION_REQUIRED = [
     'stirrup_db_mm',
 ]
 
+# Second reinforcement layer. Optional so that CSVs and saved projects written before
+# layered beams existed still load; missing means "no second layer" (zero bars).
+BEAM_SECTION_OPTIONAL = [
+    'n_bars_top2', 'db_top2_mm',
+    'n_bars_bot2', 'db_bot2_mm',
+]
+
 COLUMN_BEAM_REQUIRED = [
     'column_id', 'story', 'frame_type', 'column_section_id',
     'clear_height_mm',
@@ -198,12 +205,17 @@ def write_project_csvs(data: Dict[str, object], outdir: str | Path) -> Dict[str,
             'asce_fce_factor':               sec.get('asce_fce_factor', 1.50),
         })
 
-    beam_rows = list(data.get('beam_sections') or [])
+    beam_rows = [dict(b) for b in (data.get('beam_sections') or [])]
     if not beam_rows:
         beam_rows = [dict(beam_section_id='_NONE', bw_mm=200, h_mm=400, cover_mm=40,
                           fc_MPa=28, fy_long_MPa=420, fy_trans_MPa=420,
                           n_bars_top=2, db_top_mm=12, n_bars_bot=2, db_bot_mm=12,
                           stirrup_db_mm=8)]
+    # Give every row the same key set: the CSV writer takes its header from the first
+    # row, so a project mixing pre- and post-layer sections would otherwise blow up.
+    for b in beam_rows:
+        for opt in BEAM_SECTION_OPTIONAL:
+            b.setdefault(opt, 0.0)
 
     cb_rows: List[Dict[str, object]] = []
     load_rows: List[Dict[str, object]] = []
@@ -305,6 +317,9 @@ def read_beam_sections_csv(path: str | Path) -> Dict[str, Dict[str, object]]:
             if c == 'beam_section_id':
                 continue
             out[c] = _to_float(i, c, out.get(c))
+        for c in BEAM_SECTION_OPTIONAL:
+            raw = out.get(c)
+            out[c] = 0.0 if raw in (None, '') else _to_float(i, c, raw)
         out['beam_section_id'] = _normalize_section_id(out['beam_section_id'])
         if not out['beam_section_id']:
             raise ValueError(f'Row {i}: empty beam_section_id in beam-sections CSV')
@@ -397,6 +412,10 @@ def _zero_beam_side_fields(face: str, side: str) -> Dict[str, object]:
         f'{prefix}_db_top_mm': 0.0,
         f'{prefix}_n_bars_bot': 0.0,
         f'{prefix}_db_bot_mm': 0.0,
+        f'{prefix}_n_bars_top2': 0.0,
+        f'{prefix}_db_top2_mm': 0.0,
+        f'{prefix}_n_bars_bot2': 0.0,
+        f'{prefix}_db_bot2_mm': 0.0,
         f'{prefix}_stirrup_db_mm': 0.0,
     }
 
@@ -438,6 +457,8 @@ def assemble_column_properties(column_sections: Dict[str, Dict[str, object]], be
                 row[f'{field_prefix}_db_top_mm'] = bsec['db_top_mm']
                 row[f'{field_prefix}_n_bars_bot'] = bsec['n_bars_bot']
                 row[f'{field_prefix}_db_bot_mm'] = bsec['db_bot_mm']
+                for _opt in BEAM_SECTION_OPTIONAL:
+                    row[f'{field_prefix}_{_opt}'] = bsec.get(_opt, 0.0) or 0.0
                 row[f'{field_prefix}_stirrup_db_mm'] = bsec['stirrup_db_mm']
         assembled[column_id] = row
     return assembled
