@@ -247,8 +247,9 @@ def main():
 
         for face in ['beam_top_x', 'beam_bottom_x', 'beam_top_y', 'beam_bottom_y']:
             add_info_check(static_checks, info_row, f'{face}_n_active', int(beam_actions[f'{face}_n_active']), 'Beam assembly', 'Number of connected beams explicitly modeled on this face.')
-            add_info_check(static_checks, info_row, f'{face}_joint_Mn_kNm', round(beam_actions[f'{face}_joint_Mn_kNm'], 1), 'Simplified beam flexure', 'Sum of connected beam nominal joint flexural strengths on this face.')
-            add_info_check(static_checks, info_row, f'{face}_joint_Mpr_kNm', round(beam_actions[f'{face}_joint_Mpr_kNm'], 1), 'Simplified beam flexure', 'Sum of connected beam probable joint flexural strengths on this face.')
+            add_info_check(static_checks, info_row, f'{face}_joint_Mn_kNm', round(beam_actions[f'{face}_joint_Mn_kNm'], 1), 'Simplified beam flexure', 'Nominal beam strength at the joint: hogging on one side plus sagging on the other (worse sway direction).')
+            add_info_check(static_checks, info_row, f'{face}_joint_Mn_slab_kNm', round(beam_actions[f'{face}_joint_Mn_slab_kNm'], 1), 'ACI 18.7.3.2', 'The same with the slab steel entered on the hogging side: sum(Mnb) of the SCWB check.')
+            add_info_check(static_checks, info_row, f'{face}_joint_Mpr_kNm', round(beam_actions[f'{face}_joint_Mpr_kNm'], 1), 'ACI R18.7.6.1.1', 'Probable beam strength at the joint: hogging on one side plus sagging on the other (worse sway direction).')
             for side in ['side1', 'side2']:
                 prefix = f'{face}_{side}'
                 if not beam_actions.get(f'{prefix}_active', False):
