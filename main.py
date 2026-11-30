@@ -83,6 +83,25 @@ def add_warning_flag(checks, row, name, flag, code_ref, message_if_true, message
     })
 
 
+def add_joint_layout_warnings(checks, row, joint_static, joint, axis):
+    """Flag joints whose opposite beams differ in width or position: ACI 318 has no
+    explicit rule for them, so the engineer must see which assumption governs."""
+    key = f'joint_{joint}_{axis}'
+    phi = float(joint_static.get('phi_joint', 1.0))
+    if joint_static.get(f'{key}_mixed_width', False):
+        w_min = float(joint_static[f'{key}_eff_width_mm'])
+        w_max = float(joint_static[f'{key}_eff_width_max_mm'])
+        phiVn = phi * float(joint_static[f'{key}_Vn_kN'])
+        dc = float(joint_static[f'{key}_Vu_kN']) / max(phiVn, 1e-9)
+        dc_fav = dc * w_min / w_max if w_max > 0.0 else dc
+        add_warning_flag(checks, row, f'{key}_mixed_beam_width', True, 'ACI 15.5.2.2', f'Opposite beams have different effective joint widths ({w_min:.0f} and {w_max:.0f} mm). The smaller one governs: D/C = {dc:.2f} (with the larger one it would be {dc_fav:.2f}, a bound and not a check). ACI 318 gives no explicit rule; a joint-specific study may be needed.')
+    if joint_static.get(f'{key}_separate_beams', False):
+        gap = -float(joint_static[f'{key}_overlap_mm'])
+        add_warning_flag(checks, row, f'{key}_beams_not_aligned', True, 'ACI 15.5.2.2 / 18.8.2.2', f"Opposite beams do not overlap in plan (gap = {gap:.0f} mm), so their bars cannot run straight through the joint and must be anchored in its core. Each beam is checked in its own strip and both together, as discontinuous beams. Governing check: {joint_static[f'{key}_check_label']}.")
+    elif joint_static.get(f'{key}_partial_overlap', False):
+        add_warning_flag(checks, row, f'{key}_beams_partly_aligned', True, 'ACI 18.8.2.2', f"Opposite beams overlap only {float(joint_static[f'{key}_overlap_mm']):.0f} mm in plan. Verify which bars run straight through the joint and that the rest are anchored in its core.")
+
+
 def representative_row_for_pm(rows):
     return max(rows, key=lambda r: abs(float(r['Pu_kN'])))
 
@@ -239,6 +258,9 @@ def main():
                 add_info_check(static_checks, info_row, f'{prefix}_joint_Mn_kNm', round(beam_actions[f'{prefix}_joint_Mn_kNm'], 1), 'Simplified beam flexure', 'Connected beam nominal joint flexural strength for this explicit beam.')
                 add_info_check(static_checks, info_row, f'{prefix}_joint_Mpr_kNm', round(beam_actions[f'{prefix}_joint_Mpr_kNm'], 1), 'Simplified beam flexure', 'Connected beam probable joint flexural strength for this explicit beam.')
 
+        if all(float(r[k]) == 0.0 for r in col_rows for k in ('Mux_kNm', 'Muy_kNm', 'Vux_kN', 'Vuy_kN')):
+            add_warning_flag(static_checks, info_row, 'no_moment_or_shear_demands', True, 'Input', 'Every load case has zero moment and shear, so the P-M and analysis-shear ratios verify nothing.')
+
         col_fclass = frame_class(prop_row)
         for joint in ['top', 'bottom']:
             for axis in ['x', 'y']:
@@ -256,7 +278,12 @@ def main():
                     if db_beam_max > 0.0:
                         db_factor = ACI_JOINT_DEPTH_DB_G420 if float(prop_row['fy_long_MPa']) <= 420.0 else ACI_JOINT_DEPTH_DB_G550
                         h_joint = float(joint_static[f'joint_{joint}_{axis}_h_joint_mm'])
+                        depth_beam = float(beam_actions.get(f'beam_{joint}_{axis}_h_mm', 0.0))
+                        add_min_check(static_checks, info_row, f'joint_{joint}_{axis}_depth_half_beam', h_joint, 0.5 * depth_beam, 'ACI 18.8.2.3(c)', f'Joint depth vs half the depth of the deepest beam generating joint shear (h = {depth_beam:.0f} mm).')
                         add_min_check(static_checks, info_row, f'joint_{joint}_{axis}_depth_20db', h_joint, db_factor * db_beam_max, 'ACI 18.8.2.3', f'Joint depth parallel to beam bars vs {db_factor:.0f}db of largest beam bar (db = {db_beam_max:.0f} mm) passing through the joint.')
+                add_joint_layout_warnings(static_checks, info_row, joint_static, joint, axis)
+                if col_fclass == SMF and not beam_actions.get(f'beam_{joint}_{axis}_slab_As_given', False):
+                    add_warning_flag(static_checks, info_row, f'scwb_{joint}_{axis}_slab_not_given', True, 'ACI 18.7.3.2', 'No slab reinforcement was entered, so sum(Mnb) may be too low. Enter the developed slab steel within the effective flange width (6.3.2) as slab_As_mm2, or 0 if there is none.')
                 # 15.5.2.5(a)-(d) classify the joint as confined/unconfined for the
                 # Vn coefficient table; failing them is not a code violation, so
                 # they are reported as INFO, not NG.
@@ -333,7 +360,7 @@ def main():
             run_row['other_col_bottom_x_Mnc_kNm'] = resolve_other_column_mnc(run_row.get('bottom_other_column_section_id', 'same'), run_row, 'x', column_sections_map, other_col_cache)
             run_row['other_col_bottom_y_Mnc_kNm'] = resolve_other_column_mnc(run_row.get('bottom_other_column_section_id', 'same'), run_row, 'y', column_sections_map, other_col_cache)
             scwb = strong_column_weak_beam(run_row, beam_actions, col_x_dem, col_y_dem)
-            joint_case = joint_shear_demand_case(run_row, beam_actions, prob_shear)
+            joint_case = joint_shear_demand_case(run_row, beam_actions, joint_static)
 
             demand_ratio_pm_x = abs(float(run_row['Mux_kNm'])) / max(col_x['phiMn_kNm'], 1e-9)
             demand_ratio_pm_y = abs(float(run_row['Muy_kNm'])) / max(col_y['phiMn_kNm'], 1e-9)
@@ -430,7 +457,7 @@ def main():
                 add_warning_flag(all_checks, run_row, 'asce41_parameter_warning', True, 'ASCE 41 Table 10-8 notes', ' | '.join(asce_rot['warnings']))
 
             joint_demand_ref = {
-                SMF: ('ACI 18.8.4', 'ACI 18.8.4.1 simplified', 'Simplified joint shear demand using probable (1.25fy) beam tension minus column shear.'),
+                SMF: ('ACI 18.8.4', 'ACI 18.8.4.1', 'Joint shear demand: beam tension at 1.25fy minus the column shear in equilibrium with the beam Mpr.'),
                 IMF: ('ACI 18.4.4.7', 'ACI 18.4.4.7.2 / 18.3.4 simplified', 'Simplified joint shear demand using nominal (fy) beam tension minus column shear.'),
                 OMF: ('ACI 18.3.4 / 15.5', 'ACI 18.3.4 simplified', 'Simplified joint shear demand using nominal (fy) beam tension minus column shear.'),
                 GRAVITY: ('ACI 18.14.3.2(d) / 15.5', 'ACI 15.4.2.1(b) simplified', 'Simplified joint shear demand using nominal (fy) beam tension minus column shear.'),
@@ -440,7 +467,7 @@ def main():
                     if not joint_static.get(f'joint_{joint}_{axis}_active', False):
                         continue
                     ratio = joint_case[f'joint_{joint}_{axis}_Vu_kN'] / max(joint_static[f'joint_{joint}_{axis}_phiVn_kN'], 1e-9)
-                    add_ratio_check(all_checks, run_row, f'joint_{joint}_{axis}_shear_ratio', ratio, 1.0, joint_demand_ref[0] + basis_tag, f'Simplified joint shear demand/capacity ratio at {joint} joint in {axis}.')
+                    add_ratio_check(all_checks, run_row, f'joint_{joint}_{axis}_shear_ratio', ratio, 1.0, joint_demand_ref[0] + basis_tag, f"Joint shear demand/capacity ratio at {joint} joint in {axis} (check: {joint_static[f'joint_{joint}_{axis}_check_label']}).")
                     add_info_check(all_checks, run_row, f'joint_{joint}_{axis}_Vu_kN', round(joint_case[f'joint_{joint}_{axis}_Vu_kN'], 1), joint_demand_ref[1], joint_demand_ref[2])
 
             check_rows.extend(all_checks)

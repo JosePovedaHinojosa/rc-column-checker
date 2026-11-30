@@ -8,6 +8,63 @@ The project `.json` save format carries its own independent version (currently `
 
 ---
 
+## [0.6.0] — 2026-11-30
+
+Clauses checked against the text of ACI 318M-25. **Existing results change.** Joint
+shear changes for every column, square ones included, and it was unconservative: the
+joint ratio of the bundled SMF example goes from 0.29 to 0.48.
+
+### Fixed
+
+- **Joint depth and width were swapped** (15.5.2.2). The X joint used `b` as its depth,
+  while flexure, column shear, SCWB and joint confinement use `h` for bending about x.
+  Square columns hid it. On a rectangular column one direction could get an Aj larger
+  than the column itself, which R15.5.2.2 rules out. The 18.8.2.3 depth check used the
+  same wrong dimension.
+- **A beam flush with the column face was ignored if the opposite beam was not.**
+  `x_mm = 0` was read as "not given". Each beam now has its own effective width, from
+  its own `bw` and position, and the smaller width governs. The demand always includes
+  both beams, because they load the joint at the same time.
+- **Joint column shear was overstated**, and it is subtracted from the demand. It is now
+  sum(M)/H, from the same beam moments and sway direction as the beam tension (18.8.4.1),
+  with H the mean height of the stories above and below. The result no longer depends
+  on the load case.
+- **Opposite beams were made to hog at the same time.** Beam Mpr (column shear) and Mn
+  (SCWB) now add hogging on one side and sagging on the other, for the worse sway
+  direction (R18.7.6.1.1, 18.7.3.2). This lowers Ve and raises the SCWB ratio, which is
+  why the slab steel below matters.
+- **Ach and bc go to the outside of the hoops**, not to their centerline (Ch. 2). The old
+  core was too small, which inflated expression (a) of Table 18.7.5.4 and could fail
+  columns that comply.
+- **Crossties may be smaller than the hoops** (18.7.5.2(c)). The check required the
+  opposite; it now applies the 25.7.2.2 minimum size.
+- Help texts and diagrams that had the axes reversed. X beams run parallel to `h`, and
+  Vux acts along `h`, in the plane of Mux.
+
+### Added
+
+- Optional beam-slot inputs:
+  - `offset_mm`: signed distance from the column centerline to the beam axis. It replaces
+    `x_mm`, and with an offset on both sides the checker detects opposite beams that do
+    not line up. Beams that do not overlap in plan are checked in their own strips and
+    both together, as discontinuous beams, because their bars cannot run straight through.
+  - `slab_As_mm2`: developed slab steel within the effective flange width, counted in
+    sum(Mnb) (18.7.3.2).
+- Optional column inputs: `story_height_mm`, `top_other_story_height_mm`,
+  `bottom_other_story_height_mm`, and `beam_moment_share_top` / `beam_moment_share_bottom`.
+  The shares are the part of the beam Mpr this column takes, from analysis
+  (R18.7.6.1.1). They default to 1.0, an upper bound, and do not affect the joint.
+  In every optional input a blank means "not given" and 0 is a real value, so files
+  saved by earlier versions still load.
+- New checks: joint depth against half the beam depth (18.8.2.3(c)), and the minimum hoop
+  size for SMF and gravity columns (25.7.2.2).
+- New warnings: opposite beams with different widths or positions, beams that do not line
+  up, slab steel not given, and columns whose load cases have no moment or shear.
+- `tests/test_joint_shear.py`: hand-checked cases on a 500 x 1200 column, so an axis
+  mix-up can no longer pass unnoticed.
+
+---
+
 ## [0.5.0] — 2026-08-11
 
 ### Fixed

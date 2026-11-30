@@ -62,6 +62,13 @@ def beam_tension_geometry(h_mm: float, cover_mm: float, stirrup_db_mm: float,
     return as_total, max(h_mm - moment / as_total, 0.0)
 
 
+def _opt_float(value: object) -> float | None:
+    """None for a missing or blank optional input, otherwise its value (zero is a value)."""
+    if value is None or str(value).strip().lower() in {'', 'none', 'nan'}:
+        return None
+    return float(value)
+
+
 def is_expected_basis(row: Dict[str, object]) -> bool:
     """True when the column's demands come from nonlinear analysis and capacities
     should use ASCE 41 expected material strengths (fce, fye) with phi = 1.0."""
@@ -276,6 +283,8 @@ def _beam_side_strength(face: str, side: str, row: Dict[str, object]) -> Dict[st
     ext_mm = float(row.get(f'{prefix}_ext_mm', 0.0) or 0.0)
     stirrup_db_mm = float(row.get(f'{prefix}_stirrup_db_mm', 0.0) or 0.0)
     continuous = bool(row.get(f'{prefix}_continuous', False))
+    offset_mm = _opt_float(row.get(f'{prefix}_offset_mm'))
+    slab_As = _opt_float(row.get(f'{prefix}_slab_As_mm2'))
     section_id = str(row.get(f'{prefix}_section_id', '') or '').strip()
     active = bool(section_id and section_id.lower() not in {'none', 'na', 'null', '0'} and bw > 0.0 and h > 0.0)
 
@@ -297,6 +306,9 @@ def _beam_side_strength(face: str, side: str, row: Dict[str, object]) -> Dict[st
 
     Mn_pos, jd_pos, T_pos = beam_Mn(As_bot, d_bot, fy)
     Mn_neg, jd_neg, T_neg = beam_Mn(As_top, d_top, fy)
+    # Slab steel within the effective flange width counts toward Mnb when the slab is
+    # in tension (ACI 18.7.3.2).  It is lumped at the depth of the top bars.
+    Mn_neg_slab, _, _ = beam_Mn(As_top + max(slab_As or 0.0, 0.0), d_top, fy)
     Mpr_pos, jd_prob_pos, Tpr_pos = beam_Mn(As_bot, d_bot, ACI_FYE_FACTOR * fy)
     Mpr_neg, jd_prob_neg, Tpr_neg = beam_Mn(As_top, d_top, ACI_FYE_FACTOR * fy)
     joint_Mn = max(Mn_pos, Mn_neg)
@@ -317,7 +329,7 @@ def _beam_side_strength(face: str, side: str, row: Dict[str, object]) -> Dict[st
         'n_bars_bot2': n_bot2, 'db_bot2_mm': db_bot2,
         'd_top_mm': d_top, 'd_bot_mm': d_bot,
         'fc_MPa': fc, 'fy_long_MPa': fy,
-        'Mn_pos_kNm': Mn_pos, 'Mn_neg_kNm': Mn_neg,
+        'Mn_pos_kNm': Mn_pos, 'Mn_neg_kNm': Mn_neg, 'Mn_neg_slab_kNm': Mn_neg_slab,
         'Mpr_pos_kNm': Mpr_pos, 'Mpr_neg_kNm': Mpr_neg,
         'Tn_pos_kN': T_pos, 'Tn_neg_kN': T_neg,
         'Tpr_pos_kN': Tpr_pos, 'Tpr_neg_kN': Tpr_neg,
@@ -326,6 +338,7 @@ def _beam_side_strength(face: str, side: str, row: Dict[str, object]) -> Dict[st
         'Ve_plus_kN': Ve_plus, 'Ve_minus_kN': Ve_minus,
         'ln_m': ln_m, 'wu_kN_per_m': wu, 'x_mm': x_mm, 'ext_mm': ext_mm,
         'stirrup_db_mm': stirrup_db_mm, 'continuous': continuous,
+        'offset_mm': offset_mm, 'slab_As_mm2': slab_As,
     }
 
 
@@ -360,36 +373,38 @@ def compute_beam_actions(row: Dict[str, object]) -> Dict[str, float]:
         data[f'{face}_Mn_neg_kNm'] = sum(float(s['Mn_neg_kNm']) for s in active)
         data[f'{face}_Mpr_pos_kNm'] = sum(float(s['Mpr_pos_kNm']) for s in active)
         data[f'{face}_Mpr_neg_kNm'] = sum(float(s['Mpr_neg_kNm']) for s in active)
-        data[f'{face}_joint_Mn_kNm'] = sum(float(s['joint_Mn_kNm']) for s in active)
-        data[f'{face}_joint_Mpr_kNm'] = sum(float(s['joint_Mpr_kNm']) for s in active)
-        # ACI 18.8.4.1 (SMF, 1.25fy) / 18.3.4 (IMF-OMF-gravity, fy): "tensile and
-        # compressive beam forces."
-        # For two-sided (interior) joint: evaluate both seismic scenarios and take the max.
-        #   Scenario A — side1 hogging, side2 sagging: T_neg_s1 + T_pos_s2
-        #   Scenario B — side1 sagging, side2 hogging: T_pos_s1 + T_neg_s2
-        # For one-sided (exterior) joint: max(T_top, T_bot) — the compression from the same
-        #   beam acts in the opposite direction and does not add to joint shear.
-        def _joint_tension_scenarios(pos_key: str, neg_key: str) -> tuple[float, float]:
+        # Sway scenarios.  Under lateral load the beams on opposite sides of a joint bend
+        # the same way around it, so one hogs while the other sags (ACI R18.7.6.1.1):
+        #   Scenario A — side1 hogging, side2 sagging
+        #   Scenario B — side1 sagging, side2 hogging
+        # Tension (18.8.4.1), Mpr (18.7.6.1.1) and Mn (18.7.3.2) all use these same pairs,
+        # so the joint shear, the column shear and SCWB stay consistent.  Adding the
+        # larger strength of BOTH sides would hog them at the same time.
+        # One-sided joint: A is hogging and B is sagging.
+        def _sway(pos_key: str, neg_key: str) -> tuple[float, float]:
             if n_active == 2:
                 s1, s2 = active[0], active[1]
-                scen_a = float(s1[neg_key]) + float(s2[pos_key])   # s1 hogs, s2 sags
-                scen_b = float(s1[pos_key]) + float(s2[neg_key])   # s1 sags, s2 hogs
-            elif n_active == 1:
-                t = max(float(active[0][neg_key]), float(active[0][pos_key]))
-                scen_a = scen_b = t
-            else:
-                scen_a = scen_b = 0.0
-            return scen_a, scen_b
+                return (float(s1[neg_key]) + float(s2[pos_key]),
+                        float(s1[pos_key]) + float(s2[neg_key]))
+            if n_active == 1:
+                return float(active[0][neg_key]), float(active[0][pos_key])
+            return 0.0, 0.0
 
-        scen_a, scen_b = _joint_tension_scenarios('Tpr_pos_kN', 'Tpr_neg_kN')
-        data[f'{face}_joint_Tpr_kN']        = max(scen_a, scen_b)
-        data[f'{face}_joint_Tpr_scen_a_kN'] = scen_a
-        data[f'{face}_joint_Tpr_scen_b_kN'] = scen_b
-        scen_a_n, scen_b_n = _joint_tension_scenarios('Tn_pos_kN', 'Tn_neg_kN')
-        data[f'{face}_joint_Tn_kN']        = max(scen_a_n, scen_b_n)
-        data[f'{face}_joint_Tn_scen_a_kN'] = scen_a_n
-        data[f'{face}_joint_Tn_scen_b_kN'] = scen_b_n
-        data[f'{face}_x_mm'] = min([float(s['x_mm']) for s in active if float(s['x_mm']) > 0.0], default=0.0)
+        for name, unit, pos_key, neg_key in (
+            ('Tpr', 'kN', 'Tpr_pos_kN', 'Tpr_neg_kN'),
+            ('Tn', 'kN', 'Tn_pos_kN', 'Tn_neg_kN'),
+            ('Mpr', 'kNm', 'Mpr_pos_kNm', 'Mpr_neg_kNm'),
+            ('Mn', 'kNm', 'Mn_pos_kNm', 'Mn_neg_kNm'),
+            ('Mn_slab', 'kNm', 'Mn_pos_kNm', 'Mn_neg_slab_kNm'),
+        ):
+            scen_a, scen_b = _sway(pos_key, neg_key)
+            data[f'{face}_joint_{name}_{unit}'] = max(scen_a, scen_b)
+            data[f'{face}_joint_{name}_scen_a_{unit}'] = scen_a
+            data[f'{face}_joint_{name}_scen_b_{unit}'] = scen_b
+        data[f'{face}_slab_As_mm2'] = sum(max(float(s['slab_As_mm2'] or 0.0), 0.0) for s in active)
+        data[f'{face}_slab_As_given'] = any(s['slab_As_mm2'] is not None for s in active)
+        # x = 0 is a real position (beam flush with the column face), not a missing value.
+        data[f'{face}_x_mm'] = min([float(s['x_mm']) for s in active], default=0.0)
         # ext only matters for single-sided framing; otherwise not governing for current simplified logic
         data[f'{face}_ext_mm'] = float(active[0]['ext_mm']) if n_active == 1 else 0.0
         data[f'{face}_ln_m'] = max([float(s['ln_m']) for s in active], default=0.0)
@@ -407,13 +422,28 @@ def _resolve_other_col_value(raw: object, current_mnc: float) -> float:
 
 
 def probable_shear_for_column(row: Dict[str, object], beam_actions: Dict[str, float], col_x: Dict[str, float], col_y: Dict[str, float]) -> Dict[str, float]:
+    """Capacity-design column shear (ACI 18.7.6.1.1).
+
+    Each end moment is the column Mpr, but need not exceed what the beams can deliver.
+    The beams deliver hogging + sagging Mpr, split between the columns above and below
+    "based on analysis" (R18.7.6.1.1).  `beam_moment_share_top/bottom` is the share
+    taken by THIS column; it defaults to 1.0, an upper bound that is safe without one.
+    """
     lu_m = float(row['lu_mm']) / 1000.0
     out: Dict[str, float] = {'lu_m': lu_m}
+    share = {}
+    for joint in ('top', 'bottom'):
+        value = _opt_float(row.get(f'beam_moment_share_{joint}'))
+        value = 1.0 if value is None else value
+        if not 0.0 < value <= 1.0:
+            raise ValueError(f"column_id '{row.get('column_id', '')}': beam_moment_share_{joint} must be in (0, 1], got {value}")
+        share[joint] = value
+        out[f'beam_moment_share_{joint}'] = value
     for axis, col_data in [('x', col_x), ('y', col_y)]:
         top_raw = col_data['Mpr_pos_kNm']
         bot_raw = col_data['Mpr_neg_kNm']
-        top_lim = float(beam_actions.get(f'beam_top_{axis}_joint_Mpr_kNm', 0.0))
-        bot_lim = float(beam_actions.get(f'beam_bottom_{axis}_joint_Mpr_kNm', 0.0))
+        top_lim = share['top'] * float(beam_actions.get(f'beam_top_{axis}_joint_Mpr_kNm', 0.0))
+        bot_lim = share['bottom'] * float(beam_actions.get(f'beam_bottom_{axis}_joint_Mpr_kNm', 0.0))
         top_eff = min(top_raw, top_lim) if top_lim > 0.0 else top_raw
         bot_eff = min(bot_raw, bot_lim) if bot_lim > 0.0 else bot_raw
         Ve_eq = (top_eff + bot_eff) / max(lu_m, 1e-9)
@@ -434,27 +464,76 @@ def probable_shear_for_column(row: Dict[str, object], beam_actions: Dict[str, fl
         out[f'col_Mn_top_{axis}_kNm'] = Mn_top
         out[f'col_Mn_bot_{axis}_kNm'] = Mn_bot
         out[f'Ve_col_Mn_{axis}_kN'] = (Mn_top + Mn_bot) / max(lu_m, 1e-9)
-        # Column shear consistent with beam NOMINAL strengths for the non-SMF joint
-        # free-body (ACI 18.3.4): column Mn capped by the beam joint Mn on each face.
-        top_lim_n = float(beam_actions.get(f'beam_top_{axis}_joint_Mn_kNm', 0.0))
-        bot_lim_n = float(beam_actions.get(f'beam_bottom_{axis}_joint_Mn_kNm', 0.0))
-        top_eff_n = min(Mn_top, top_lim_n) if top_lim_n > 0.0 else Mn_top
-        bot_eff_n = min(Mn_bot, bot_lim_n) if bot_lim_n > 0.0 else Mn_bot
-        out[f'col_Mn_top_{axis}_eff_kNm'] = top_eff_n
-        out[f'col_Mn_bot_{axis}_eff_kNm'] = bot_eff_n
-        out[f'Ve_col_Mn_joint_{axis}_kN'] = (top_eff_n + bot_eff_n) / max(lu_m, 1e-9)
     return out
 
 
-def _joint_depth_and_width(row: Dict[str, object], axis: str, beam_bw_mm: float, x_mm: float) -> Dict[str, float]:
-    if axis == 'x':
-        h_joint = float(row['b_mm'])
-    else:
-        h_joint = float(row['h_mm'])
-    eff_width = min(beam_bw_mm + h_joint, beam_bw_mm + 2.0 * max(x_mm, 0.0))
-    eff_width = max(eff_width, beam_bw_mm)
-    Aj = h_joint * eff_width
-    return {'h_joint_mm': h_joint, 'eff_width_mm': eff_width, 'Aj_mm2': Aj}
+def joint_dimensions(row: Dict[str, object], axis: str) -> tuple[float, float]:
+    """(h_joint, c_t): column dimension along the joint shear, and the one across it.
+
+    Axis x means bending about x, whose section depth is h.  The beams that cause it
+    therefore run parallel to h, and so does their joint shear (ACI 15.5.2.2).  Flexure,
+    column shear, SCWB and joint confinement all use this same convention.
+    """
+    b, h = float(row['b_mm']), float(row['h_mm'])
+    return (h, b) if axis == 'x' else (b, h)
+
+
+def effective_joint_width(bw_mm: float, h_joint_mm: float, c_t_mm: float, edge_mm: float) -> float:
+    """Effective joint width for ONE beam (ACI 15.5.2.2).
+
+    ``edge_mm`` runs from the side of the beam to the nearest side face of the column:
+    0 is flush, and a negative value means the beam overhangs the column.  ``bw + 2*edge``
+    is twice the distance from the beam axis to that face, i.e. limit (b).
+    """
+    if bw_mm >= c_t_mm:
+        return c_t_mm
+    return max(min(bw_mm + h_joint_mm, bw_mm + 2.0 * edge_mm, c_t_mm), 0.0)
+
+
+def _joint_sides(row: Dict[str, object], beam_actions: Dict[str, float], joint: str, axis: str) -> List[Dict[str, object]]:
+    """Beams framing into a joint along one axis, each with its own effective width."""
+    h_joint, c_t = joint_dimensions(row, axis)
+    sides: List[Dict[str, object]] = []
+    for side in ('side1', 'side2'):
+        p = f'beam_{joint}_{axis}_{side}'
+        if not beam_actions.get(f'{p}_active', False):
+            continue
+        bw = float(beam_actions.get(f'{p}_bw_mm', 0.0))
+        offset = _opt_float(beam_actions.get(f'{p}_offset_mm'))
+        if offset is None:
+            edge, interval = max(float(beam_actions.get(f'{p}_x_mm', 0.0)), 0.0), None
+        else:
+            edge, interval = c_t / 2.0 - abs(offset) - bw / 2.0, (offset - bw / 2.0, offset + bw / 2.0)
+        sides.append({
+            'side': side, 'prefix': p, 'bw_mm': bw, 'edge_mm': edge, 'interval': interval,
+            'width_mm': effective_joint_width(bw, h_joint, c_t, edge),
+            'continuous': bool(beam_actions.get(f'{p}_continuous', False)),
+        })
+    return sides
+
+
+def beam_overlap_mm(sides: List[Dict[str, object]]) -> float | None:
+    """Plan overlap of two opposite beams; negative is a gap.  None unless both offsets are known."""
+    if len(sides) != 2 or any(s['interval'] is None for s in sides):
+        return None
+    (a0, a1), (b0, b1) = sides[0]['interval'], sides[1]['interval']
+    return min(a1, b1) - max(a0, b0)
+
+
+def joint_column_height_m(row: Dict[str, object], beam_actions: Dict[str, float], joint: str) -> float:
+    """Story height over which the beam moments at a joint turn into column shear.
+
+    With inflection points at mid-height, sum(M) = Vcol*(H_above + H_below)/2.  Where the
+    column stops at the joint, Vcol = sum(M)/H is used: a low, safe value, because Vcol
+    is subtracted from the beam tension.  Without story heights, this story is taken as
+    the clear height plus the deepest beam at the joint, and the adjacent one as equal.
+    """
+    depth = max(float(beam_actions.get(f'beam_{joint}_{a}_h_mm', 0.0)) for a in ('x', 'y'))
+    this = _opt_float(row.get('story_height_mm')) or float(row['clear_height_mm']) + depth
+    if not bool(row['joint_top'] if joint == 'top' else row['joint_bottom']):
+        return this / 1000.0
+    other = _opt_float(row.get(f'{joint}_other_story_height_mm')) or this
+    return (this + other) / 2000.0
 
 
 def _beam_face_width(row: Dict[str, object], axis: str) -> float:
@@ -531,65 +610,119 @@ def _joint_coefficient(column_continuous: bool, beam_continuous: bool, confined:
     return pair[0] if confined else pair[1]
 
 
-def joint_capacity_static(row: Dict[str, object], beam_actions: Dict[str, float]) -> Dict[str, float | bool]:
-    fc = float(row['fc_MPa'])
+def joint_shear_checks(row: Dict[str, object], beam_actions: Dict[str, float], joint: str, axis: str) -> List[Dict[str, object]]:
+    """Every joint shear verification needed at one joint and axis; the largest Vu/Vn governs.
+
+    Both beams load the joint at once, so neither one can be left out of the demand.
+    ACI 318 gives no rule for opposite beams with different widths or offsets:
+
+    * Beams that overlap in plan: the demand of both beams on the SMALLER of their
+      two effective widths.
+    * Beams that do not overlap: the bars cannot run straight through, so each beam is
+      checked in its own strip as a discontinuous beam; and both together on the
+      combined width, capped at the column width, also as discontinuous.
+    """
+    smf = frame_class(row) == SMF
+    t_key, m_key = ('Tpr', 'Mpr') if smf else ('Tn', 'Mn')
+    face = f'beam_{joint}_{axis}'
+    sides = _joint_sides(row, beam_actions, joint, axis)
+    if not sides:
+        return []
+    h_joint, c_t = joint_dimensions(row, axis)
+    H_m = joint_column_height_m(row, beam_actions, joint)
+    confined = bool(_joint_confined(row, beam_actions, joint, axis)['confined'])
+    column_cont = bool(row['joint_top'] if joint == 'top' else row['joint_bottom'])
+    table = joint_regime(row)['coeff_table']
+    sqrt_fc = math.sqrt(float(row['fc_MPa']))
+    overlap = beam_overlap_mm(sides)
+    separate = overlap is not None and overlap <= 0.0
+
+    def _check(label: str, pairs: List[tuple[float, float]], width: float, beam_cont: bool) -> Dict[str, object]:
+        T, M = max(pairs, key=lambda tm: tm[0] - tm[1] / max(H_m, 1e-9))
+        Vcol = M / max(H_m, 1e-9)
+        coeff = _joint_coefficient(column_cont, beam_cont, confined, table)
+        Vn = coeff * sqrt_fc * h_joint * width / 1e3
+        Vu = max(T - Vcol, 0.0)
+        return {'label': label, 'T_kN': T, 'M_kNm': M, 'Vcol_kN': Vcol, 'Vu_kN': Vu, 'width_mm': width,
+                'Aj_mm2': h_joint * width, 'beam_continuous': beam_cont, 'coeff': coeff, 'Vn_kN': Vn,
+                'demand_over_Vn': Vu / Vn if Vn > 0.0 else (math.inf if Vu > 0.0 else 0.0)}
+
+    both = [(float(beam_actions[f'{face}_joint_{t_key}_scen_{s}_kN']),
+             float(beam_actions[f'{face}_joint_{m_key}_scen_{s}_kNm'])) for s in ('a', 'b')]
+    if not separate:
+        beam_cont = len(sides) == 2 or any(s['continuous'] for s in sides)
+        return [_check('both beams' if len(sides) == 2 else sides[0]['side'], both,
+                       min(s['width_mm'] for s in sides), beam_cont)]
+    checks = [_check('both beams, combined width', both, min(sum(s['width_mm'] for s in sides), c_t), False)]
+    for s in sides:
+        p = s['prefix']
+        checks.append(_check(f"{s['side']} alone", [
+            (float(beam_actions[f'{p}_{t_key}_{sign}_kN']), float(beam_actions[f'{p}_{m_key}_{sign}_kNm']))
+            for sign in ('neg', 'pos')], s['width_mm'], False))
+    return checks
+
+
+def joint_capacity_static(row: Dict[str, object], beam_actions: Dict[str, float]) -> Dict[str, object]:
+    """Governing joint check per joint and axis.  Beam strengths set both the demand and
+    the capacity, so the result does not change from one load case to another."""
     regime = joint_regime(row)
     phi_joint = float(regime['phi'])
-    out: Dict[str, float | bool] = {
+    out: Dict[str, object] = {
         'phi_joint': phi_joint,
         'joint_frame_class': regime['frame_class'],
         'joint_table_ref': regime['table_ref'],
         'joint_phi_ref': regime['phi_ref'],
     }
     for joint in ['top', 'bottom']:
-        column_cont = bool(row['joint_top'] if joint == 'top' else row['joint_bottom'])
         for axis in ['x', 'y']:
-            beam_face = f'beam_{joint}_{axis}'
-            beam_count = float(beam_actions.get(f'{beam_face}_n_active', 0.0))
-            if beam_count <= 0.0:
-                out[f'joint_{joint}_{axis}_active'] = False
+            key = f'joint_{joint}_{axis}'
+            checks = joint_shear_checks(row, beam_actions, joint, axis)
+            out[f'{key}_active'] = bool(checks)
+            if not checks:
                 continue
-            beam_cont = bool(beam_actions.get(f'{beam_face}_continuous', False))
-            bw = float(beam_actions.get(f'{beam_face}_bw_mm', 0.0))
-            x_mm = float(beam_actions.get(f'{beam_face}_x_mm', 0.0))
-            depth = _joint_depth_and_width(row, axis, bw, x_mm)
+            gov = max(checks, key=lambda c: float(c['demand_over_Vn']))
+            sides = _joint_sides(row, beam_actions, joint, axis)
+            widths = [float(s['width_mm']) for s in sides]
             conf = _joint_confined(row, beam_actions, joint, axis)
-            coeff = _joint_coefficient(column_cont, beam_cont, bool(conf['confined']), regime['coeff_table'])
-            Vn_kN = coeff * math.sqrt(fc) * float(depth['Aj_mm2']) / 1e3
-            out[f'joint_{joint}_{axis}_active'] = True
-            out[f'joint_{joint}_{axis}_column_continuous'] = column_cont
-            out[f'joint_{joint}_{axis}_beam_continuous'] = beam_cont
-            out[f'joint_{joint}_{axis}_confined'] = bool(conf['confined'])
-            out[f'joint_{joint}_{axis}_coeff'] = coeff
-            out[f'joint_{joint}_{axis}_Aj_mm2'] = float(depth['Aj_mm2'])
-            out[f'joint_{joint}_{axis}_eff_width_mm'] = float(depth['eff_width_mm'])
-            out[f'joint_{joint}_{axis}_h_joint_mm'] = float(depth['h_joint_mm'])
-            out[f'joint_{joint}_{axis}_phiVn_kN'] = phi_joint * Vn_kN
-            out[f'joint_{joint}_{axis}_Vn_kN'] = Vn_kN
+            overlap = beam_overlap_mm(sides)
+            separate = overlap is not None and overlap <= 0.0
+            out[f'{key}_checks'] = checks
+            out[f'{key}_check_label'] = gov['label']
+            out[f'{key}_column_continuous'] = bool(row['joint_top'] if joint == 'top' else row['joint_bottom'])
+            out[f'{key}_beam_continuous'] = gov['beam_continuous']
+            out[f'{key}_confined'] = bool(conf['confined'])
+            out[f'{key}_coeff'] = gov['coeff']
+            out[f'{key}_Aj_mm2'] = gov['Aj_mm2']
+            out[f'{key}_eff_width_mm'] = gov['width_mm']
+            out[f'{key}_h_joint_mm'] = joint_dimensions(row, axis)[0]
+            out[f'{key}_Vn_kN'] = gov['Vn_kN']
+            out[f'{key}_phiVn_kN'] = phi_joint * float(gov['Vn_kN'])
+            for name in ('T_kN', 'M_kNm', 'Vcol_kN', 'Vu_kN'):
+                out[f'{key}_{name}'] = gov[name]
+            out[f'{key}_H_m'] = joint_column_height_m(row, beam_actions, joint)
+            # Opposite beams with different effective widths: the larger one is only a
+            # bound on what a joint-specific study could justify, never the check itself.
+            out[f'{key}_mixed_width'] = not separate and len(widths) == 2 and max(widths) - min(widths) > 1.0
+            out[f'{key}_eff_width_max_mm'] = max(widths)
+            out[f'{key}_overlap_mm'] = overlap
+            out[f'{key}_separate_beams'] = separate
+            out[f'{key}_partial_overlap'] = overlap is not None and overlap < min(float(s['bw_mm']) for s in sides) - 1.0
             for suffix in ['cond_a', 'cond_b', 'cond_c', 'cond_d', 'count', 'face_width_mm', 'deeper_beam_h_mm']:
-                out[f'joint_{joint}_{axis}_{suffix}'] = conf[suffix]
+                out[f'{key}_{suffix}'] = conf[suffix]
     return out
 
 
-def joint_shear_demand_case(row: Dict[str, object], beam_actions: Dict[str, float], probable_shear: Dict[str, float]) -> Dict[str, float]:
-    # SMF (18.8.4.1): beam tension at 1.25fy and column shear consistent with Mpr.
-    # IMF/OMF/gravity (18.4.4.7.2 / 18.3.4 / 15.4.2.1(b)): beam tension at fy (Mn)
-    # and column shear consistent with beam nominal moment strengths.
-    smf = frame_class(row) == SMF
+def joint_shear_demand_case(row: Dict[str, object], beam_actions: Dict[str, float], joint_static: Dict[str, object]) -> Dict[str, float]:
+    """Demand of the governing joint check: beam tension minus the column shear in
+    equilibrium with the same beam moments (18.8.4.1 with 1.25fy and Mpr for SMF;
+    18.4.4.7.2 / 18.3.4 / 15.4.2.1(b) with fy and Mn for the other frames)."""
     out: Dict[str, float] = {}
     for joint in ['top', 'bottom']:
         for axis in ['x', 'y']:
-            beam_face = f'beam_{joint}_{axis}'
-            if smf:
-                T = float(beam_actions.get(f'{beam_face}_joint_Tpr_kN', 0.0))
-                Ve = abs(float(probable_shear.get(f'Ve_col_{axis}_kN', 0.0)))
-            else:
-                T = float(beam_actions.get(f'{beam_face}_joint_Tn_kN', 0.0))
-                Ve = abs(float(probable_shear.get(f'Ve_col_Mn_joint_{axis}_kN', 0.0)))
-            Vu = max(T - Ve, 0.0)
-            out[f'joint_{joint}_{axis}_Tpr_kN'] = T
-            out[f'joint_{joint}_{axis}_Ve_col_kN'] = Ve
-            out[f'joint_{joint}_{axis}_Vu_kN'] = Vu
+            key = f'joint_{joint}_{axis}'
+            out[f'{key}_Tpr_kN'] = float(joint_static.get(f'{key}_T_kN', 0.0))
+            out[f'{key}_Ve_col_kN'] = float(joint_static.get(f'{key}_Vcol_kN', 0.0))
+            out[f'{key}_Vu_kN'] = float(joint_static.get(f'{key}_Vu_kN', 0.0))
     return out
 
 
@@ -599,7 +732,9 @@ def strong_column_weak_beam(row: Dict[str, object], beam_actions: Dict[str, floa
         current = float(col_data['Mnc_kNm'])
         for joint in ['top', 'bottom']:
             other = _resolve_other_col_value(row[f'other_col_{joint}_{axis}_Mnc_kNm'], current)
-            beams = float(beam_actions.get(f'beam_{joint}_{axis}_joint_Mn_kNm', 0.0))
+            # Hogging on one side (with the slab steel) plus sagging on the other, for the
+            # worse sway direction (ACI 18.7.3.2).
+            beams = float(beam_actions.get(f'beam_{joint}_{axis}_joint_Mn_slab_kNm', 0.0))
             sum_mnc = current + other
             required = ACI_SCWB_FACTOR * beams
             ratio = sum_mnc / required if required > 0.0 else float('inf')

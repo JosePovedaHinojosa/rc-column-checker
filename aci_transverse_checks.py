@@ -268,7 +268,8 @@ def transverse_checks(row: Dict[str, object], geom: Dict[str, object]) -> tuple[
         add_check(results, cid, load_case, 'gravity_tie_spacing_lo_full_length', tie_spacing_lo <= smax_full_gravity, round(tie_spacing_lo, 1), f'<= {smax_full_gravity:.1f} mm', 'Full-length gravity-column transverse reinforcement spacing within lo.', 'ACI 18.14.3.2(b)')
         add_check(results, cid, load_case, 'gravity_tie_spacing_outside_lo_full_length', tie_spacing_out <= smax_full_gravity or bool(row['spiral_provided']), round(tie_spacing_out, 1), f'<= {smax_full_gravity:.1f} mm', 'Full-length gravity-column transverse reinforcement spacing outside lo.', 'ACI 18.14.3.2(b)')
         add_check(results, cid, load_case, 'gravity_hook_angle_rectilinear', hook_angle >= ACI_HOOK_ANGLE_MIN_DEG, hook_angle, f'>= {ACI_HOOK_ANGLE_MIN_DEG:.0f} deg', 'Over lo from each joint face, transverse reinforcement to satisfy 18.7.5.2(b).', 'ACI 18.14.3.2(b) / 18.7.5.2(b)')
-        add_check(results, cid, load_case, 'gravity_crosstie_diameter', crosstie_db >= tie_db, crosstie_db, f'>= {tie_db}', 'Over lo from each joint face, crosstie diameter shall not be smaller than hoop diameter.', 'ACI 18.14.3.2(b) / 18.7.5.2(c)')
+        add_check(results, cid, load_case, 'gravity_tie_diameter', tie_db >= tie_db_min_general, tie_db, f'>= {tie_db_min_general} mm', 'Minimum hoop bar size for the enclosed longitudinal bars.', 'ACI 25.7.2.2')
+        add_check(results, cid, load_case, 'gravity_crosstie_diameter', crosstie_db >= tie_db_min_general, crosstie_db, f'>= {tie_db_min_general} mm', 'Crossties may be the same size as the hoops or smaller, but not below the 25.7.2.2 minimum.', 'ACI 18.14.3.2(b) / 18.7.5.2(c) / 25.7.2.2')
         add_check(results, cid, load_case, 'gravity_crosstie_alternate_anchorage', bool(row['crosstie_alt_anchorage']), bool(row['crosstie_alt_anchorage']), True, 'Consecutive crossties alternated end for end over lo.', 'ACI 18.14.3.2(b) / 18.7.5.2(c)')
         add_check(results, cid, load_case, 'gravity_hx_general_limit', hx <= ACI_HX_GENERAL_MM, round(hx, 1), f'<= {ACI_HX_GENERAL_MM:.0f} mm', 'Maximum spacing between laterally supported longitudinal bars over lo.', 'ACI 18.14.3.2(b) / 18.7.5.2(e)')
         add_info(results, cid, load_case, 'gravity_joints_chapter15', 'See joint checks', 'Gravity columns shall have joints satisfying Chapter 15.', 'ACI 18.14.3.2(d)')
@@ -304,7 +305,8 @@ def transverse_checks(row: Dict[str, object], geom: Dict[str, object]) -> tuple[
         return results, meta
 
     add_check(results, cid, load_case, 'hook_angle_rectilinear', hook_angle >= ACI_HOOK_ANGLE_MIN_DEG, hook_angle, f'>= {ACI_HOOK_ANGLE_MIN_DEG:.0f} deg', 'Rectilinear hoops shall have 135-degree hooks.', 'ACI 18.7.5.2(b)')
-    add_check(results, cid, load_case, 'crosstie_diameter', crosstie_db >= tie_db, crosstie_db, f'>= {tie_db}', 'Crosstie diameter shall not be smaller than hoop diameter.', 'ACI 18.7.5.2(c)')
+    add_check(results, cid, load_case, 'tie_diameter', tie_db >= tie_db_min_general, tie_db, f'>= {tie_db_min_general} mm', 'Minimum hoop bar size for the enclosed longitudinal bars (bundled bars need No. 13).', 'ACI 25.7.2.2')
+    add_check(results, cid, load_case, 'crosstie_diameter', crosstie_db >= tie_db_min_general, crosstie_db, f'>= {tie_db_min_general} mm', 'Crossties may be the same size as the hoops or smaller, but not below the 25.7.2.2 minimum.', 'ACI 18.7.5.2(c) / 25.7.2.2')
     add_check(results, cid, load_case, 'crosstie_alternate_anchorage', bool(row['crosstie_alt_anchorage']), bool(row['crosstie_alt_anchorage']), True, 'Consecutive crossties alternated end for end.', 'ACI 18.7.5.2(c)')
     add_check(results, cid, load_case, 'hx_general_limit', hx <= ACI_HX_GENERAL_MM, round(hx, 1), f'<= {ACI_HX_GENERAL_MM:.0f} mm', 'Maximum spacing between laterally supported longitudinal bars.', 'ACI 18.7.5.2(e)')
     if trigger_high:

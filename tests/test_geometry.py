@@ -134,12 +134,12 @@ class TestComputeGeometry:
         assert geom['Ag_mm2'] == pytest.approx(300.0 * 300.0)
 
     def test_confined_core_area(self):
-        # core measured to hoop centreline: b - 2*(cover + tie_db/2)
-        # = 300 - 2*(40 + 5) = 300 - 90 = 210
+        # ACI 318-25 Ch. 2: Ach and bc go to the OUTSIDE edges of the hoops,
+        # b - 2*cover = 300 - 2*40 = 220 (not to their centerline, 210)
         geom = compute_geometry(_row_300x300())
-        assert geom['core_dim_x_mm'] == pytest.approx(210.0)
-        assert geom['core_dim_y_mm'] == pytest.approx(210.0)
-        assert geom['Ach_mm2'] == pytest.approx(210.0 * 210.0)
+        assert geom['core_dim_x_mm'] == pytest.approx(220.0)
+        assert geom['core_dim_y_mm'] == pytest.approx(220.0)
+        assert geom['Ach_mm2'] == pytest.approx(220.0 * 220.0)
 
     def test_steel_area(self):
         # 8 unique bars, each 20mm diameter
@@ -201,7 +201,7 @@ class TestRhoSLegCount:
         row = self._row(n_face=4, tie_db=12.0, s=100.0)
         g = compute_geometry(row)
         a_tie = math.pi * 12.0 ** 2 / 4.0
-        core = 600.0 - 2 * (40.0 + 6.0)          # to hoop centreline
+        core = 600.0 - 2 * 40.0                  # to the outside of the hoops
         assert g['core_dim_x_mm'] == pytest.approx(core)
         assert g['rho_s_x'] == pytest.approx(a_tie * 4 / (100.0 * core))
 

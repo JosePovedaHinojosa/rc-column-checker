@@ -292,18 +292,18 @@ def _s2_geometry(row: dict, geom: dict) -> list:
         'Geometry',
     )
 
-    story += [Paragraph('Confined core area (to hoop centreline — ACI R18.7.5.4)', _S_H3)]
-    bch = b - 2*(cv + td/2)
-    hch = h - 2*(cv + td/2)
+    story += [Paragraph('Confined core area (to the outside of the hoops — ACI 318-25 Ch. 2)', _S_H3)]
+    bch = b - 2*cv
+    hch = h - 2*cv
     story += _eq_block(
-        'bc = b − 2·(cover + dbt/2)',
-        f'= {_f(b,0)} − 2·({_f(cv,0)} + {_f(td/2,1)}) = {_f(bch,1)} mm',
+        'bc = b − 2·cover',
+        f'= {_f(b,0)} − 2·{_f(cv,0)} = {_f(bch,1)} mm',
         '',
         '',
     )
     story += _eq_block(
-        'hc = h − 2·(cover + dbt/2)',
-        f'= {_f(h,0)} − 2·({_f(cv,0)} + {_f(td/2,1)}) = {_f(hch,1)} mm',
+        'hc = h − 2·cover',
+        f'= {_f(h,0)} − 2·{_f(cv,0)} = {_f(hch,1)} mm',
         '',
         '',
     )
@@ -311,7 +311,7 @@ def _s2_geometry(row: dict, geom: dict) -> list:
         'Ach = bc · hc',
         f'= {_f(bch,1)} × {_f(hch,1)}',
         f'= <b>{_f(Ach,0)} mm²</b>',
-        'ACI R18.7.5.4',
+        'ACI 318-25 Ch. 2',
     )
 
     story += [Paragraph('Longitudinal steel area', _S_H3)]
@@ -635,7 +635,9 @@ def _s5_shear(row: dict, geom: dict, shear_base: dict, cases: list) -> list:
                 f'= ({_f(ps["col_Mpr_top_x_eff_kNm"],1)} + {_f(ps["col_Mpr_bot_x_eff_kNm"],1)}) / {_f(ps["lu_m"],2)} m',
                 f'= <b>{_f(ps["Ve_col_x_kN"],1)} kN</b>  (axis x)',
                 'ACI 18.7.6.1',
-                note='Mpr values are limited by connected beam joint Mpr when beams are present.',
+                note=('Each Mpr is limited by the beams: hogging Mpr on one side plus sagging Mpr on the other, '
+                      f'times the share taken by this column (top {_f(ps["beam_moment_share_top"],2)}, '
+                      f'bottom {_f(ps["beam_moment_share_bottom"],2)}; ACI R18.7.6.1.1).'),
             )
         else:
             ve_ref = 'ACI 18.4.3.1(a)' if _fclass == IMF else 'ACI 18.3.3(a)'
@@ -869,7 +871,7 @@ def _s8_scwb(row: dict, cases: list) -> list:
     )]
     story += _eq_block(
         'ΣMnc ≥ (6/5) · ΣMnb',
-        '(sum of column Mnc at joint above + below) ≥ 1.2 × (sum of beam Mn at joint)',
+        'ΣMnb: hogging Mn on one side (with the slab steel entered) + sagging Mn on the other',
         '',
         'ACI 18.7.3.2',
     )
@@ -921,19 +923,20 @@ def _s9_joint(row: dict, joint_static: dict, cases: list, beam_static: dict) -> 
     if smf:
         section_ref = 'ACI 18.8.4'
         T_sym, T_fy_txt = 'Tpr', '1.25fy'
-        ve_sym_txt = 'Ve,col = (Mpr,top,eff + Mpr,bot,eff) / lu'
-        demand_ref, ve_ref = 'ACI 18.8.2.1 / 18.8.4.1', 'ACI 18.7.6.1'
+        ve_sym_txt = 'Vcol = ΣMpr / H'
+        demand_ref, ve_ref = 'ACI 18.8.2.1 / 18.8.4.1', 'ACI 18.8.4.1'
     else:
         section_ref = {IMF: 'ACI 18.4.4.7', OMF: 'ACI 18.3.4 / 15.5', GRAVITY: 'ACI 18.14.3.2(d) / 15.5'}[_fclass]
         T_sym, T_fy_txt = 'Tn', 'fy'
-        ve_sym_txt = 'Ve,col = (Mn,top,eff + Mn,bot,eff) / lu'
+        ve_sym_txt = 'Vcol = ΣMn / H'
         demand_ref = {IMF: 'ACI 18.4.4.7.2 / 18.3.4', OMF: 'ACI 18.3.4', GRAVITY: 'ACI 15.4.2.1(b)'}[_fclass]
         ve_ref = 'ACI 18.3.4'
     story = _section_header(f'9  |  Joint Shear Capacity & Demand  —  {section_ref}')
     story += [Paragraph(
         f'Capacity: Vn = αj · √f\'c · Aj  ({table_ref}, φ = {phi_j} per {phi_ref}).  '
-        f'Demand: Vj = {T_sym},beams − Ve,col  ({demand_ref}).  '
-        f'{T_sym} uses {T_fy_txt}; {ve_sym_txt}.',
+        f'Demand: Vj = {T_sym},beams − Vcol  ({demand_ref}).  '
+        f'{T_sym} uses {T_fy_txt}; {ve_sym_txt}, from the same beam moments and sway direction. '
+        'H is the mean height of the stories above and below the joint, or the story height where the column stops.',
         _S_BODY,
     ), Spacer(1, 2*mm)]
 
@@ -967,7 +970,8 @@ def _s9_joint(row: dict, joint_static: dict, cases: list, beam_static: dict) -> 
                 'Aj = h_joint · beff    (effective joint area)',
                 f'= {_f(h_j,0)} mm × {_f(eff_w,0)} mm',
                 f'= <b>{_f(Aj,0)} mm²</b>',
-                'ACI R15.4.2.4',
+                'ACI 15.5.2.2',
+                note=f'Governing check: {joint_static[f"joint_{joint}_{axis}_check_label"]}.',
             )
             story += _eq_block(
                 "Vn = αj · √f'c · Aj",
@@ -983,124 +987,47 @@ def _s9_joint(row: dict, joint_static: dict, cases: list, beam_static: dict) -> 
             )
 
             # ── Demand ───────────────────────────────────────────────────────
-            # Joint tension is constant (depends only on beam geometry, not load)
-            T_key = 'joint_Tpr' if smf else 'joint_Tn'
-            T_val  = float(beam_static.get(f'beam_{joint}_{axis}_{T_key}_kN', 0.0))
-            As_top = float(beam_static.get(f'beam_{joint}_{axis}_As_top_mm2', 0.0))
-            As_bot = float(beam_static.get(f'beam_{joint}_{axis}_As_bot_mm2', 0.0))
-            fy_factor_txt = '1.25' if smf else '1.0'
-
-            valid_cases = [
-                (i, c) for i, c in enumerate(cases)
-                if f'joint_{joint}_{axis}_Vu_kN' in c.get('joint_case', {})
-            ]
-            if not valid_cases:
-                continue
-
-            crit_idx, crit_case = max(
-                valid_cases,
-                key=lambda ic: float(ic[1]['joint_case'].get(f'joint_{joint}_{axis}_Vu_kN', 0.0)),
-            )
-            crit_Vj = float(crit_case['joint_case'].get(f'joint_{joint}_{axis}_Vu_kN', 0.0))
-            Ve_crit = float(crit_case['joint_case'].get(f'joint_{joint}_{axis}_Ve_col_kN', 0.0))
-            if smf:
-                M_top = float(crit_case['prob_shear'].get(f'col_Mpr_top_{axis}_eff_kNm', 0.0))
-                M_bot = float(crit_case['prob_shear'].get(f'col_Mpr_bot_{axis}_eff_kNm', 0.0))
-            else:
-                M_top = float(crit_case['prob_shear'].get(f'col_Mn_top_{axis}_eff_kNm', 0.0))
-                M_bot = float(crit_case['prob_shear'].get(f'col_Mn_bot_{axis}_eff_kNm', 0.0))
-            lu_m    = float(crit_case['prob_shear'].get('lu_m', 1.0))
-            Pu_crit = float(crit_case['row'].get('Pu_kN', 0.0))
-            lc_name = str(crit_case['row'].get('load_case', ''))
-            ratio_c = crit_Vj / max(pVn, 1e-9)
-
-            story += [Spacer(1, 2*mm), Paragraph(
-                f'<b>Demand  —  critical case: {lc_name}  (Pu = {_f(Pu_crit,1)} kN)</b>',
-                _S_BODY,
-            )]
-            scen_a = float(beam_static.get(f'beam_{joint}_{axis}_{T_key}_scen_a_kN', 0.0))
-            scen_b = float(beam_static.get(f'beam_{joint}_{axis}_{T_key}_scen_b_kN', 0.0))
-            n_sides = int(beam_static.get(f'beam_{joint}_{axis}_n_active', 1))
-            if n_sides == 2:
-                story += _eq_block(
-                    f'{T_sym} = max(T_neg,s1 + T_pos,s2 ; T_pos,s1 + T_neg,s2)    (critical seismic scenario)',
-                    f'Scen. A (s1 hogs + s2 sags) = {_f(scen_a,1)} kN  |  Scen. B (s1 sags + s2 hogs) = {_f(scen_b,1)} kN',
-                    f'= <b>{_f(T_val,1)} kN</b>',
-                    demand_ref,
-                )
-            else:
-                story += _eq_block(
-                    f'{T_sym} = max(As,top, As,bot) × {T_fy_txt}    (one-sided joint, critical direction)',
-                    f'= max({_f(As_top,0)}, {_f(As_bot,0)}) mm² × {fy_factor_txt} × {_f(fy,0)} / 1000',
-                    f'= <b>{_f(T_val,1)} kN</b>',
-                    demand_ref,
-                )
+            # Set by the beam strengths, so it is the same for every load case.
+            key = f'joint_{joint}_{axis}'
+            T_val, M_val = float(joint_static[f'{key}_T_kN']), float(joint_static[f'{key}_M_kNm'])
+            Vcol, Vj = float(joint_static[f'{key}_Vcol_kN']), float(joint_static[f'{key}_Vu_kN'])
+            H_m = float(joint_static[f'{key}_H_m'])
+            m_sym = 'ΣMpr' if smf else 'ΣMn'
+            story += [Spacer(1, 2*mm), Paragraph('<b>Demand  —  same for every load case</b>', _S_BODY)]
             story += _eq_block(
-                ve_sym_txt + ('    (column probable shear)' if smf else '    (column shear consistent with Mn)'),
-                f'= ({_f(M_top,1)} + {_f(M_bot,1)}) kN·m / {_f(lu_m,3)} m',
-                f'= <b>{_f(Ve_crit,1)} kN</b>',
+                f'{T_sym}, {m_sym}: one side hogs while the other sags; the sway direction with the larger Vj governs',
+                f'{T_sym} = {_f(T_val,1)} kN at {T_fy_txt},  {m_sym} = {_f(M_val,1)} kN·m',
+                '',
+                demand_ref,
+            )
+            story += _eq_block(
+                ve_sym_txt,
+                f'= {_f(M_val,1)} / {_f(H_m,3)} m',
+                f'= <b>{_f(Vcol,1)} kN</b>',
                 ve_ref,
             )
             story += _eq_block(
-                f'Vj = {T_sym} − Ve,col',
-                f'= {_f(T_val,1)} − {_f(Ve_crit,1)}',
-                f'= <b>{_f(crit_Vj,1)} kN</b>',
+                f'Vj = {T_sym} − Vcol',
+                f'= {_f(T_val,1)} − {_f(Vcol,1)}',
+                f'= <b>{_f(Vj,1)} kN</b>',
                 demand_ref,
             )
+            ratio_c = Vj / max(pVn, 1e-9)
             story += _check_line(
                 f'Joint {joint}-{axis}',
-                f'Vj = {_f(crit_Vj,1)} kN',
+                f'Vj = {_f(Vj,1)} kN',
                 f'≤ φVn = {_f(pVn,1)} kN  (D/C = {ratio_c:.3f})',
                 ratio_c <= 1.0,
             )
-
-            # ── All-cases table ───────────────────────────────────────────────
-            if len(cases) > 1:
-                story += [Spacer(1, 2*mm), Paragraph('<b>All load cases</b>', _S_BODY)]
-                cws = [_INNER_W / 7.0] * 7
-                hdr_row = [
-                    Paragraph('Case',        _S_CELL_B),
-                    Paragraph('Pu [kN]',     _S_CELL_B),
-                    Paragraph(f'{T_sym} [kN]', _S_CELL_B),
-                    Paragraph('Ve,col [kN]', _S_CELL_B),
-                    Paragraph('Vj [kN]',     _S_CELL_B),
-                    Paragraph('φVn [kN]',    _S_CELL_B),
-                    Paragraph('D/C',         _S_CELL_B),
-                ]
-                tbl_data = [hdr_row]
-                crit_row_indices: list[int] = []
-                for ci, c in enumerate(cases):
-                    Vj_c  = float(c['joint_case'].get(f'joint_{joint}_{axis}_Vu_kN', 0.0))
-                    Ve_c  = float(c['joint_case'].get(f'joint_{joint}_{axis}_Ve_col_kN', 0.0))
-                    Tpr_c = float(c['joint_case'].get(f'joint_{joint}_{axis}_Tpr_kN', 0.0))
-                    dc_c  = Vj_c / max(pVn, 1e-9)
-                    is_c  = (ci == crit_idx)
-                    if is_c:
-                        crit_row_indices.append(ci + 1)  # +1 for header row
-                    st = _S_CELL_B if is_c else _S_CELL
-                    tbl_data.append([
-                        Paragraph(str(c['row'].get('load_case', '')), st),
-                        Paragraph(_f(c['row'].get('Pu_kN', 0.0), 1), st),
-                        Paragraph(_f(Tpr_c, 1), st),
-                        Paragraph(_f(Ve_c, 1), st),
-                        Paragraph(_f(Vj_c, 1), st),
-                        Paragraph(_f(pVn, 1), st),
-                        Paragraph(_f(dc_c, 3), st),
-                    ])
-                ts = [
-                    ('BACKGROUND',    (0, 0), (-1, 0),  _HDR_BG),
-                    ('ROWBACKGROUNDS',(0, 1), (-1, -1), [colors.white, _LGRAY]),
-                    ('GRID',          (0, 0), (-1, -1), 0.3, _MGRAY),
-                    ('TOPPADDING',    (0, 0), (-1, -1), 2),
-                    ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
-                    ('LEFTPADDING',   (0, 0), (-1, -1), 3),
-                    ('RIGHTPADDING',  (0, 0), (-1, -1), 3),
-                ]
-                for ri in crit_row_indices:
-                    ts.append(('BACKGROUND', (0, ri), (-1, ri), _SEC_BG))
-                tbl = Table(tbl_data, colWidths=cws)
-                tbl.setStyle(TableStyle(ts))
-                story += [tbl, Spacer(1, 2*mm)]
+            all_checks = joint_static.get(f'{key}_checks', [])
+            if len(all_checks) > 1:
+                story.append(Paragraph('The opposite beams do not overlap in plan. All checks: ' + '; '.join(
+                    f"{c['label']}: Vj = {_f(c['Vu_kN'],1)} kN, width = {_f(c['width_mm'],0)} mm, "
+                    f"D/C = {float(c['Vu_kN']) / max(phi_j * float(c['Vn_kN']), 1e-9):.3f}" for c in all_checks), _S_NOTE))
+            if joint_static.get(f'{key}_mixed_width', False):
+                story.append(Paragraph(
+                    f"The opposite beams have different effective widths; the smaller one is used "
+                    f"(the larger is {_f(joint_static[f'{key}_eff_width_max_mm'],0)} mm).", _S_NOTE))
 
     if not any_active:
         story.append(Paragraph('No active beam-column joints in this model.', _S_BODY))

@@ -10,9 +10,9 @@ Ch. 15 = beam-column joints (non-SMF), Ch. 10 / 25.7.2 = general columns.
 
 | Aspect | SMF | IMF | OMF | Gravity (SDC D–F) |
 |---|---|---|---|---|
-| Column shear demand Ve | Mpr hinging, capped by beam joint Mpr, ≥ analysis Vu (18.7.6.1.1) | **Mn** hinging (18.4.3.1(a)) | **Mn** hinging, required **only if ℓu ≤ 5c1** (18.3.3) | Same as SMF via 18.14.3.2(b) → 18.7.6 |
+| Column shear demand Ve | Mpr hinging, capped by the beams (hogging + sagging Mpr × this column's share), ≥ analysis Vu (18.7.6.1.1) | **Mn** hinging (18.4.3.1(a)) | **Mn** hinging, required **only if ℓu ≤ 5c1** (18.3.3) | Same as SMF via 18.14.3.2(b) → 18.7.6 |
 | Vc = 0 rule | 18.7.6.2.1 | not invoked | not invoked | applies (via 18.7.6) |
-| Joint shear demand | beam tension @ **1.25fy** + column shear from Mpr (18.8.2.1 / 18.8.4.1) | beam tension @ **fy** (18.4.4.7.2 → 18.3.4) | beam tension @ **fy** (18.3.4) | beam tension @ fy (15.4.2.1(b)) |
+| Joint shear demand | beam tension @ **1.25fy** − column shear ΣMpr/H (18.8.2.1 / 18.8.4.1) | beam tension @ **fy** (18.4.4.7.2 → 18.3.4) | beam tension @ **fy** (18.3.4) | beam tension @ fy (15.4.2.1(b)) |
 | Joint Vn coefficients | Table 18.8.4.3 (1.7 / 1.3 / 1.0 / 0.7) | Table 18.8.4.3 (18.4.4.7.4) | **Table 15.5.2.1 (2.0 / 1.7 / 1.3 / 1.0)** | Table 15.5.2.1 |
 | Joint φ | **0.85** (21.2.4.4) | **0.75** (18.4.4.7.3 → 21.2.1) | **0.75** (15.5.1.2 → 21.2.1) | 0.75 |
 | SCWB ΣMnc ≥ 1.2·ΣMnb | 18.7.3.2 | not required | not required | not required |
@@ -43,9 +43,10 @@ Status codes: ✅ implemented · 🔧 fixed/added in the 2026-07 frame-type upda
 | `sdc_frame_type_consistency` (OMF→SDC B only; IMF→≤C) | all | 18.2.1.1 | 🔧 new warning |
 | `lo_x_length` / `lo_y_length` | SMF, Gravity | 18.7.5.1 | ✅ |
 | `tie_spacing_within_lo` / `tie_spacing_outside_lo` | SMF | 18.7.5.3 / 18.7.5.5 | ✅ |
-| `hook_angle_rectilinear`, `crosstie_diameter`, `crosstie_alternate_anchorage` | SMF | 18.7.5.2(b)(c) | ✅ |
+| `hook_angle_rectilinear`, `crosstie_alternate_anchorage` | SMF | 18.7.5.2(b)(c) | ✅ |
+| `tie_diameter`, `crosstie_diameter` (≥ the 25.7.2.2 minimum; crossties may be smaller than hoops) | SMF, Gravity (`gravity_*`) | 25.7.2.2 / 18.7.5.2(c) | 🔧 v0.6.0: crossties were required to match the hoops |
 | `hx_general_limit` (≤350) / `hx_special_limit` (≤200) / `all_perimeter_bars_supported` | SMF | 18.7.5.2(e)(f) | ✅ |
-| `rho_s_x_required` / `rho_s_y_required` — Table 18.7.5.4 | SMF | Table 18.7.5.4 | 🔧 **kf·kn now only in expr (c); circular (f) kf only** (was over-applied to (a),(b),(d),(e)) |
+| `rho_s_x_required` / `rho_s_y_required` — Table 18.7.5.4 | SMF | Table 18.7.5.4 | 🔧 v0.6.0: Ach and bc to the outside of the hoops (Ch. 2). Earlier: **kf·kn now only in expr (c); circular (f) kf only** (was over-applied to (a),(b),(d),(e)) |
 | `cover_additional_transverse_*` (cover > 100 mm) | SMF, Gravity | 18.7.5.7 | ✅ |
 | `imf_lo_length` — ℓo ≥ max(ℓu/6, max(b,h), 450) | IMF | 18.4.3.3(d–f) | 🔧 new |
 | `imf_hoop_spacing_within_lo` — min(8db,200)/min(6db,150)/min_dim/2 | IMF | 18.4.3.3(a–c) | 🔧 new |
@@ -65,8 +66,12 @@ Status codes: ✅ implemented · 🔧 fixed/added in the 2026-07 frame-type upda
 | `shear_ratio_probable_x/y` | IMF | Ve = (Mn,t+Mn,b)/ℓu | 18.4.3.1(a) | 🔧 new (option (b) ΩoE not computable — (a) is conservative) |
 | `shear_ratio_probable_x/y` | OMF | as IMF, only when ℓu ≤ 5c1 (else INFO "n/a") | 18.3.3(a) | 🔧 new |
 | `Vc_zero_rule_x/y` (warning + capacity reduction) | SMF, Gravity | Vc = 0 within ℓo if Ve_eq ≥ 0.5Vu and Pu < Agf'c/20 | 18.7.6.2.1 | 🔧 now skipped for IMF/OMF |
-| `scwb_top/bottom_x/y` (≥ 1.0 on ΣMnc/1.2ΣMnb) | SMF only | Mnc at case Pu both directions | 18.7.3.2 | 🔧 was run for IMF/OMF too |
-| `joint_*_shear_ratio` | all | see regime table | 18.8.4 / 18.4.4.7 / 18.3.4 / 15.5 | 🔧 φ, αj table and fy-factor now frame-dependent |
+| `scwb_top/bottom_x/y` (≥ 1.0 on ΣMnc/1.2ΣMnb) | SMF only | Mnc at case Pu; ΣMnb = hogging (with slab steel) + sagging | 18.7.3.2 | 🔧 v0.6.0: hogged both beams, no slab |
+| `scwb_*_slab_not_given` (warning) | SMF | `slab_As_mm2` blank | 18.7.3.2 | 🔧 v0.6.0 |
+| `joint_*_shear_ratio` | all | see regime table and the notes below | 18.8.4 / 18.4.4.7 / 18.3.4 / 15.5 | 🔧 v0.6.0: depth/width swap, one width per beam, Vcol = ΣM/H |
+| `joint_*_mixed_beam_width`, `joint_*_beams_not_aligned`, `joint_*_beams_partly_aligned` (warnings) | all | opposite beams that differ in width or position | 15.5.2.2 / 18.8.2.2 | 🔧 v0.6.0 |
+| `joint_*_depth_half_beam` — h_joint ≥ h/2 of the deepest beam | SMF | 18.8.2.3(c) | 🔧 v0.6.0 |
+| `no_moment_or_shear_demands` (warning) | all | every load case has zero M and V | input | 🔧 v0.6.0 |
 | `joint_*_depth_20db` — h_joint ≥ 20db (G420) / 26db (G550) of largest beam bar | SMF | 18.8.2.3 | 🔧 new |
 | `joint_*_15.5.2.5_a..d` (transverse-beam confinement conditions) | all | Table 15.5.2.5 | ✅ INFO only — classification for the Vn table, not a pass/fail requirement |
 | `Vc_zero_tension` — Vc = 0 in the case's shear capacity when Pu < 0 | all | ACI 22.5.7 (conservative) | 🔧 new (warning + capacity reduction) |
@@ -91,10 +96,20 @@ Checks computed on the expected basis carry an `[expected]` tag in their `code_r
 
 ## Implementation notes
 
-- Joint tension for two-sided joints is scenario-based:
-  `T = max(T_neg,s1 + T_pos,s2 ; T_pos,s1 + T_neg,s2)` at 1.25fy (SMF) or fy (others).
-- Non-SMF joint column shear uses column Mn capped by beam joint Mn
-  (`Ve_col_Mn_joint`), mirroring the SMF Mpr cap — consistent joint free-body.
+- **Axis convention.** Axis x = bending about x = section depth `h`. X beams run parallel
+  to `h`, so the X joint depth is `h` and its width is measured across `b`. Keep this in
+  every new check, and test it on a rectangular column: a square one hides a swap.
+- Everything the beams deliver to a joint uses the same two sway scenarios
+  (`compute_beam_actions::_sway`): side 1 hogs while side 2 sags, and the reverse.
+  T, Mpr and Mn all come from those pairs.
+- Joint demand per scenario is `T − ΣM/H` (Mpr and 1.25fy for SMF, Mn and fy for the
+  rest). It does not depend on the load case. See `joint_column_height_m` for H.
+- `joint_shear_checks` returns every check of a joint and the worst one governs. The
+  rules for opposite beams that differ in width or position are an engineering choice,
+  because ACI 318 has none: the smaller width if they overlap in plan; separate strips
+  plus the combined width if they do not.
+- A blank optional input is `None` ("not given") and zero is a value. Never replace a
+  blank with 0: `x_mm = 0` and `offset_mm = 0` are real positions.
 - Frame classification lives in `frame_types.py::frame_class()`; unknown values
   default to SMF (most demanding).
 

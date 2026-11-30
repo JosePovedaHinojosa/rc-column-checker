@@ -252,8 +252,8 @@ Defines a reusable library of column cross-sections. One row per section ID.
 | Field | Type | Description |
 |---|---|---|
 | `column_section_id` | string | Unique section identifier |
-| `b_mm` | float | Width of section (mm) |
-| `h_mm` | float | Height of section (mm) |
+| `b_mm` | float | Width of section (mm). Flexural depth for bending about **y**, and joint depth for the Y beams |
+| `h_mm` | float | Height of section (mm). Flexural depth for bending about **x**, and joint depth for the X beams |
 | `cover_mm` | float | Clear cover to transverse reinforcement (mm) |
 | `fc_MPa` | float | Concrete compressive strength f'c (MPa) |
 | `fy_long_MPa` | float | Yield strength of longitudinal steel (MPa) |
@@ -387,9 +387,22 @@ For each `{face}_{side}` combination (e.g., `beam_top_x_side1`):
 | `{face}_{side}_section_id` | string | Beam section ID, or `none` |
 | `{face}_{side}_ln_mm` | float | Clear span of beam (mm) |
 | `{face}_{side}_wu_kN_per_m` | float | Factored gravity load (kN/m) |
-| `{face}_{side}_x_mm` | float | Lateral offset from column centerline (mm) |
+| `{face}_{side}_x_mm` | float | Distance from the side of the beam to the nearest side face of the column (mm). **0 = flush.** Not used when an offset is given |
+| `{face}_{side}_offset_mm` | float | *Optional.* Signed distance from the column centerline to the beam axis (mm); 0 = centered. Use the same sign convention on both sides of the joint |
+| `{face}_{side}_slab_As_mm2` | float | *Optional.* Developed slab steel within the effective flange width (6.3.2), converted to the beam fy. Counts toward ΣMnb. Blank = not given (the checker warns); 0 = none |
 | `{face}_{side}_ext_mm` | float | Beam extension beyond the joint face (mm) |
 | `{face}_{side}_continuous` | bool | `True` if beam is continuous through the joint |
+
+`face` is `beam_top_x`, `beam_bottom_x`, `beam_top_y` or `beam_bottom_y`. **X faces hold the beams that bend the
+column about x: they run parallel to `h`.** Y beams run parallel to `b`.
+
+#### Story Heights and Beam-Moment Share (Optional)
+
+| Field | Default | Description |
+|---|---|---|
+| `story_height_mm` | clear height + deepest beam at the joint | Floor-to-floor height of this column (mm), for the joint column shear |
+| `top_other_story_height_mm`, `bottom_other_story_height_mm` | same as this story | Height of the story above and below (mm) |
+| `beam_moment_share_top`, `beam_moment_share_bottom` | `1.0` | Share of the beam Mpr taken by this column at each joint, from analysis (R18.7.6.1.1). Only affects Ve of the column |
 
 ---
 
@@ -406,8 +419,8 @@ One row per load combination per column.
 | `Pu_kN` | float | — | Factored axial force (kN); positive = compression |
 | `Mux_kNm` | float | — | Factored moment about the x-axis (kN·m) |
 | `Muy_kNm` | float | — | Factored moment about the y-axis (kN·m) |
-| `Vux_kN` | float | — | Factored shear in x-direction (kN) |
-| `Vuy_kN` | float | — | Factored shear in y-direction (kN) |
+| `Vux_kN` | float | — | Factored shear in the plane of Mux, along `h` (kN) |
+| `Vuy_kN` | float | — | Factored shear in the plane of Muy, along `b` (kN) |
 | `RotX` | float | `0.0` | Plastic rotation demand about x-axis (rad) |
 | `RotY` | float | `0.0` | Plastic rotation demand about y-axis (rad) |
 | `damage_state` | string | `'CP'` | Performance level: `IO`, `LS`, or `CP` |
@@ -531,7 +544,8 @@ The tables below describe the SMF path; the matrix documents how each row change
 |---|---|---|
 | `lo_x_length` / `lo_y_length` | ACI 18.7.5.1 | lo ≥ max(h, lclear/6, 450 mm) |
 | `hook_angle_rectilinear` | ACI 18.7.5.2(b) | Rectilinear hoops must have 135-degree hooks |
-| `crosstie_diameter` | ACI 18.7.5.2(c) | Crosstie diameter ≥ hoop diameter |
+| `tie_diameter` | ACI 25.7.2.2 | Hoops ≥ No. 10 (bars up to No. 32) or No. 13 (larger or bundled bars; bundles are not modeled) |
+| `crosstie_diameter` | ACI 18.7.5.2(c) / 25.7.2.2 | Crossties may be smaller than the hoops, down to the same minimum |
 | `crosstie_alternate_anchorage` | ACI 18.7.5.2(c) | Consecutive crossties alternated end-for-end |
 | `hx_general_limit` | ACI 18.7.5.2(e) | Maximum unsupported bar spacing ≤ 350 mm |
 | `hx_special_limit` | ACI 18.7.5.2(f) | Reduced limit of 200 mm when Pu > 0.3 Ag f'c or f'c > 70 MPa |
@@ -560,7 +574,7 @@ For **probable strength**: fye = 1.25 × fy, φ = 1.0.
 
 ### ACI 318-25: Seismic Shear
 
-- **SMF / gravity (18.7.6.1 / 18.14.3.2(b)):** Ve = (Mpr_top + Mpr_bottom) / lu, capped by the beam joint Mpr and never less than the analysis shear.
+- **SMF / gravity (18.7.6.1 / 18.14.3.2(b)):** Ve = (Mpr_top + Mpr_bottom) / lu, never less than the analysis shear. Each end moment is limited by the beams: hogging Mpr on one side plus sagging Mpr on the other, times this column's share (`beam_moment_share_*`, 1.0 by default).
 - **IMF (18.4.3.1(a)):** Ve = (Mn_top + Mn_bottom) / lu.
 - **OMF (18.3.3(a)):** same as IMF, but required only for columns with lu ≤ 5c1.
 
@@ -570,7 +584,7 @@ For **probable strength**: fye = 1.25 × fy, φ = 1.0.
 
 ### ACI 318-25: Strong Column Weak Beam
 
-ΣMnc ≥ 1.2 × ΣMnb  (ACI 18.7.3.2) — SMF columns only.
+ΣMnc ≥ 1.2 × ΣMnb  (ACI 18.7.3.2) — SMF columns only. ΣMnb adds hogging Mn on one side, with the slab steel entered, and sagging Mn on the other, for the worse sway direction. Both columns use the axial force of the load case.
 
 ---
 
@@ -598,11 +612,32 @@ Vn = αj × √f'c × Aj with the coefficient table and φ selected by frame typ
 
 | Frame | Demand basis | Vn table | φ |
 |---|---|---|---|
-| SMF | beam tension at **1.25fy** + column Mpr shear (18.8.2.1 / 18.8.4.1) | Table 18.8.4.3 (1.7 / 1.3 / 1.0 / 0.7) | 0.85 (21.2.4.4) |
+| SMF | beam tension at **1.25fy** − column shear from the beam Mpr (18.8.2.1 / 18.8.4.1) | Table 18.8.4.3 (1.7 / 1.3 / 1.0 / 0.7) | 0.85 (21.2.4.4) |
 | IMF | beam tension at fy (18.4.4.7.2) | Table 18.8.4.3 | 0.75 |
 | OMF / Gravity | beam tension at fy (18.3.4 / 15.4.2.1(b)) | Table 15.5.2.1 (2.0 / 1.7 / 1.3 / 1.0) | 0.75 |
 
-For two-sided joints the beam tension is the critical seismic scenario max(T_neg,s1 + T_pos,s2 ; T_pos,s1 + T_neg,s2). SMF joints additionally check the joint depth against 20db (Gr. 420) / 26db (Gr. 550) of the largest beam bar (18.8.2.3).
+**Demand.** Vj = T − ΣM/H. T and ΣM belong to the same sway direction: one beam hogs while the other sags, and the
+direction with the larger Vj governs. H is the mean height of the stories above and below, or the story height where
+the column stops.
+
+**Effective area (15.5.2.2).** Aj = (column dimension along the shear) × (effective width). Each beam has its own
+width, limited to:
+- the beam width plus the joint depth;
+- twice the distance from the beam axis to the nearest side face of the column;
+- the column width.
+
+**Opposite beams with different widths or positions.** ACI 318 gives no explicit rule, so the checker uses these two
+and raises a warning:
+
+| Opposite beams | Checks |
+|---|---|
+| Overlap in plan, or no offsets given | Demand of **both** beams on the **smaller** of the two widths. The warning also gives the D/C with the larger width, as a bound |
+| Do not overlap (needs `offset_mm` on both) | Each beam alone in its own strip, and both together on the combined width, up to the column width. All as discontinuous beams, because their bars cannot run straight through. The worst one governs |
+
+A beam is never left out of the demand just because it is flush or the other one is not: both load the joint at once.
+
+SMF joints also check the joint depth against 20db (Gr. 420) or 26db (Gr. 550) of the largest beam bar, and against
+half the beam depth (18.8.2.3).
 
 ---
 
@@ -713,7 +748,7 @@ For each column:
 
 3. **Biaxial interaction**: x- and y-directions are checked independently. No Bresler-type biaxial interaction check is currently applied.
 
-4. **Beam flexure**: Beam capacities use simplified rectangular beam theory (tension-controlled, no T-section slab contribution). Adequate for joint and SCWB screening; may differ from a full section analysis.
+4. **Beam flexure**: Beam capacities use simplified rectangular beam theory (tension-controlled). Slab steel only enters the SCWB check, through `slab_As_mm2`. Adequate for joint and SCWB screening; may differ from a full section analysis.
 
 5. **Adjacent column references**:
    - `same` — reuses the current column section.

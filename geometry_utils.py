@@ -149,9 +149,11 @@ def compute_geometry(row: Dict[str, object]) -> Dict[str, object]:
     As = sum(bar['As_mm2'] for bar in bars)
     rho_long = As / Ag if Ag > 0.0 else 0.0
 
-    # Confined core measured to centerline of exterior hoop/tie.
-    core_dim_x = b - 2.0 * (cover + tie_db / 2.0)
-    core_dim_y = h - 2.0 * (cover + tie_db / 2.0)
+    # ACI 318-25 Ch. 2 measures both Ach and bc to the OUTSIDE edges of the transverse
+    # reinforcement.  Centerline dimensions make Ach too small, which inflates
+    # expression (a) of Table 18.7.5.4 and fails columns that comply.
+    core_dim_x = b - 2.0 * cover
+    core_dim_y = h - 2.0 * cover
     core_dim_x = max(core_dim_x, 0.0)
     core_dim_y = max(core_dim_y, 0.0)
     Ach = core_dim_x * core_dim_y

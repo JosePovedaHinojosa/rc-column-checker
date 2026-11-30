@@ -105,6 +105,31 @@ for face in BEAM_FACES:
 # sample CSVs can omit these and the code will derive/use defaults
 OPTIONAL_COLUMN_BEAM_NUMERIC = {'lu_mm': None}
 
+# Optional inputs where a blank means "not given" and zero is a real value, so they
+# must never be filled in with 0.  Story heights and shares feed the joint and column
+# shear; offset and slab steel belong to one beam slot.
+OPTIONAL_INSTANCE_FIELDS = [
+    'story_height_mm', 'top_other_story_height_mm', 'bottom_other_story_height_mm',
+    'beam_moment_share_top', 'beam_moment_share_bottom',
+]
+OPTIONAL_SLOT_FIELDS = ['offset_mm', 'slab_As_mm2']
+
+
+def optional_column_beam_fields(asm: Dict[str, object]) -> Dict[str, object]:
+    """Optional CSV cells of one assembly (blank when not given).  Shared by the GUI and
+    the project-JSON converter so that both write the same columns."""
+    out: Dict[str, object] = {}
+    for name in OPTIONAL_INSTANCE_FIELDS:
+        value = asm.get(name)
+        out[name] = '' if value is None else value
+    for face in BEAM_FACES:
+        for side in BEAM_SIDES:
+            slot = asm['beam_faces'][f'{face}_{side}']
+            for name in OPTIONAL_SLOT_FIELDS:
+                value = slot.get(name)
+                out[f'{face}_{side}_{name}'] = '' if value is None else value
+    return out
+
 
 def parse_bool(value: str | bool | None) -> bool:
     if isinstance(value, bool):
@@ -245,6 +270,7 @@ def write_project_csvs(data: Dict[str, object], outdir: str | Path) -> Dict[str,
                 row[f'{k}_x_mm']        = bfd['x_mm']
                 row[f'{k}_ext_mm']      = bfd['ext_mm']
                 row[f'{k}_continuous']  = bfd['continuous']
+        row.update(optional_column_beam_fields(asm))
         cb_rows.append(row)
         for lc in asm['load_cases']:
             load_rows.append({'column_id': asm['col_id'], **lc})
@@ -352,6 +378,10 @@ def read_column_beam_csv(path: str | Path) -> Dict[str, Dict[str, object]]:
             out['lu_mm'] = float(out['clear_height_mm'])
         else:
             out['lu_mm'] = _to_float(i, 'lu_mm', raw_lu)
+        slot_fields = [f'{face}_{side}_{name}' for face in BEAM_FACES for side in BEAM_SIDES for name in OPTIONAL_SLOT_FIELDS]
+        for c in OPTIONAL_INSTANCE_FIELDS + slot_fields:
+            raw = row.get(c)
+            out[c] = None if raw is None or str(raw).strip() == '' else _to_float(i, c, raw)
         out['column_id'] = _normalize_text(out['column_id'])
         if not out['column_id']:
             raise ValueError(f'Row {i}: empty column_id in column-beam-prop CSV')

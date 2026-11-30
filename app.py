@@ -26,6 +26,7 @@ import streamlit as st
 
 from aci_beam_checks import beam_section_summary
 from constants import ACI_BEAM_RHO_MAX, ACI_LAYER_CLEAR_SPACING_MM
+from io_utils import OPTIONAL_INSTANCE_FIELDS, OPTIONAL_SLOT_FIELDS, optional_column_beam_fields
 from load_import import CASE_TEMPLATE as _DEFAULT_LC, LoadImportError, import_load_cases
 from section_capacity import beam_tension_geometry
 from version import __version__
@@ -34,10 +35,10 @@ ROOT = Path(__file__).parent
 
 BEAM_FACES = ['beam_top_x', 'beam_bottom_x', 'beam_top_y', 'beam_bottom_y']
 FACE_LABELS = {
-    'beam_top_x':    'Top-X  — joint above, bending about x-axis',
-    'beam_bottom_x': 'Bottom-X — joint below, bending about x-axis',
-    'beam_top_y':    'Top-Y  — joint above, bending about y-axis',
-    'beam_bottom_y': 'Bottom-Y — joint below, bending about y-axis',
+    'beam_top_x':    'Top-X  — joint above, bending about x-axis (beams run parallel to h)',
+    'beam_bottom_x': 'Bottom-X — joint below, bending about x-axis (beams run parallel to h)',
+    'beam_top_y':    'Top-Y  — joint above, bending about y-axis (beams run parallel to b)',
+    'beam_bottom_y': 'Bottom-Y — joint below, bending about y-axis (beams run parallel to b)',
 }
 
 # Session-state keys that hold project data (not widget state).
@@ -51,6 +52,11 @@ _DATA_KEYS: frozenset[str] = frozenset({
     '_pdf_det_bytes', '_pdf_det_filename',
     '_loaded_hash',
 })
+
+
+def _none_or_float(value: object) -> float | None:
+    """Optional inputs: blank stays None ("not given"); zero is a real value."""
+    return None if value is None or value == '' else float(value)
 
 
 def _sync_widget_keys(data: dict) -> None:
@@ -127,6 +133,8 @@ def _sync_widget_keys(data: dict) -> None:
         ss[f'asm_{i}_bot_sel'] = _bot if _bot in adj_opts else 'same'
         ss[f'asm_{i}_jt']      = bool(asm.get('joint_top', True))
         ss[f'asm_{i}_jb']      = bool(asm.get('joint_bottom', True))
+        for name in OPTIONAL_INSTANCE_FIELDS:
+            ss[f'asm_{i}_{name}'] = _none_or_float(asm.get(name))
         ss[f'asm_{i}_yield']   = bool(asm.get('yielding_region_expected', True))
         _basis = str(asm.get('analysis_type', 'linear')).lower()
         ss[f'asm_{i}_analysis'] = _basis if _basis in ('linear', 'nonlinear') else 'linear'
@@ -141,6 +149,8 @@ def _sync_widget_keys(data: dict) -> None:
             ss[f'asm_{i}_bf_{k}_x']    = float(face.get('x_mm', 0.0))
             ss[f'asm_{i}_bf_{k}_ext']  = float(face.get('ext_mm', 0.0))
             ss[f'asm_{i}_bf_{k}_cont'] = bool(face.get('continuous', False))
+            for name in OPTIONAL_SLOT_FIELDS:
+                ss[f'asm_{i}_bf_{k}_{name}'] = _none_or_float(face.get(name))
 
         # Load cases are edited in a single st.data_editor grid, not one widget per
         # case, so there are no per-case keys to seed here. Seeding them was also what
@@ -704,6 +714,7 @@ def _write_column_beam_csv(path: Path) -> None:
                 row[f'{k}_x_mm']        = bfd['x_mm']
                 row[f'{k}_ext_mm']      = bfd['ext_mm']
                 row[f'{k}_continuous']  = bfd['continuous']
+        row.update(optional_column_beam_fields(asm))
         rows.append(row)
     with path.open('w', newline='', encoding='utf-8') as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
@@ -792,12 +803,12 @@ def tab_section() -> None:
                     sec['b_mm'] = c2.number_input(
                         'b — width [mm]', value=float(sec['b_mm']),
                         min_value=100.0, step=25.0, key=f'csec_b_{i}',
-                        help='**ACI 18.7.2.1** — Width perpendicular to x-bending axis.',
+                        help='**ACI 18.7.2.1** — Section width. It is the flexural depth for bending about **y**, and the joint depth for the Y beams.',
                     )
                     sec['h_mm'] = c3.number_input(
                         'h — depth [mm]', value=float(sec['h_mm']),
                         min_value=100.0, step=25.0, key=f'csec_h_{i}',
-                        help='**ACI 18.7.2.1** — Depth perpendicular to y-bending axis.',
+                        help='**ACI 18.7.2.1** — Section depth. It is the flexural depth for bending about **x**, and the joint depth for the X beams.',
                     )
 
                 with st.expander('🧱 Materials', expanded=True):
@@ -1317,7 +1328,8 @@ def _draw_asm_identity_diagram(asm: dict) -> plt.Figure:
 def _draw_asm_beams_diagram(asm: dict) -> plt.Figure:
     """
     Axonometric column sketch showing all 8 beam slots.
-    X-beams go left/right; Y-beams go at 35° (depth perspective).
+    X-beams (bending about x, parallel to h) go left/right; Y-beams (parallel to b)
+    go at 35° (depth perspective).  The small arrows are the b and h directions.
     Active = solid coloured; none = light dashed.
     """
     clear_h = max(float(asm.get('clear_height_mm', 3000)), 500.0)
@@ -1371,13 +1383,13 @@ def _draw_asm_beams_diagram(asm: dict) -> plt.Figure:
     arl    = clear_h * 0.12
     ax.annotate('', xy=(orig_x + arl, orig_y), xytext=(orig_x, orig_y),
                 arrowprops=dict(arrowstyle='->', color='#888', lw=0.7))
-    ax.text(orig_x + arl + clear_h * 0.02, orig_y, 'x', ha='left', va='center',
+    ax.text(orig_x + arl + clear_h * 0.02, orig_y, 'h', ha='left', va='center',
             fontsize=5.5, color='#888')
     ax.annotate('', xy=(orig_x + arl * dx_y, orig_y + arl * dy_y),
                 xytext=(orig_x, orig_y),
                 arrowprops=dict(arrowstyle='->', color='#888', lw=0.7))
     ax.text(orig_x + arl * dx_y + clear_h * 0.02, orig_y + arl * dy_y,
-            'y', ha='left', va='bottom', fontsize=5.5, color='#888')
+            'b', ha='left', va='bottom', fontsize=5.5, color='#888')
 
     # draw beams
     for face, (yj, dirn) in FACE_CFG.items():
@@ -1442,8 +1454,10 @@ def _draw_asm_beams_diagram(asm: dict) -> plt.Figure:
 def _draw_asm_loads_diagram(asm: dict, lc: dict) -> plt.Figure:
     """
     Two-panel force diagram for one load case.
-    Left  — elevation (x-z plane): Pu, Mux curved moment, Vux shear.
-    Right — cross-section plan (x-y): axes + Vux/Vuy arrows + Mux/Muy rotation arrows.
+    Left  — elevation in the plane of bending about x (h-z): Pu, Mux, Vux.
+    Right — cross-section plan: axes + Vux/Vuy arrows + Mux/Muy rotation arrows.
+    Each shear acts in the plane of its own moment, so Vux runs along h (y on the
+    section) and Vuy along b.
     All arrows scaled proportionally; sign drives direction.
     """
     import math as _math
@@ -1525,7 +1539,7 @@ def _draw_asm_loads_diagram(asm: dict, lc: dict) -> plt.Figure:
     ax_el.annotate('', xy=(orig_x+16, orig_y),
                    xytext=(orig_x, orig_y),
                    arrowprops=dict(arrowstyle='->', color='#888', lw=0.8))
-    ax_el.text(orig_x+17, orig_y, 'x', ha='left', va='center', fontsize=5, color='#888')
+    ax_el.text(orig_x+17, orig_y, 'h', ha='left', va='center', fontsize=5, color='#888')
     ax_el.annotate('', xy=(orig_x, orig_y+16),
                    xytext=(orig_x, orig_y),
                    arrowprops=dict(arrowstyle='->', color='#888', lw=0.8))
@@ -1574,7 +1588,7 @@ def _draw_asm_loads_diagram(asm: dict, lc: dict) -> plt.Figure:
 
     ax_el.set_xlim(cx0 - 75, cx0 + cw + 75)
     ax_el.set_ylim(cy0 - 38, top_y + 60)
-    ax_el.set_title('Elevation (x–z)', fontsize=5.5, pad=2, color='#555')
+    ax_el.set_title('Elevation (h–z)', fontsize=5.5, pad=2, color='#555')
 
     # ── RIGHT PANEL  —  cross-section plan (x-y) ──────────────────────────────
     # draw section scaled to fit panel
@@ -1596,21 +1610,21 @@ def _draw_asm_loads_diagram(asm: dict, lc: dict) -> plt.Figure:
                     arrowprops=dict(arrowstyle='->', color='#555', lw=0.9))
     ax_sec.text(0, arl + 2, 'y', ha='center', va='bottom', fontsize=5.5, color='#555')
 
-    # Vux in x-direction
+    # Vux acts with Mux, along h
     if abs(Vux) > 0.01:
         vl = min(max(abs(Vux) / ref * 20, 6), 35)
         sgn = 1 if Vux > 0 else -1
-        _arrow(ax_sec, 0, 0, sgn * vl, 0, _C['Vux'])
-        _label(ax_sec, sgn * (vl + 2), -4,
-               f'{Vux:.0f}', _C['Vux'], ha='left' if sgn > 0 else 'right', fs=4.5)
+        _arrow(ax_sec, 0, 0, 0, sgn * vl, _C['Vux'])
+        _label(ax_sec, 3, sgn * (vl + 2),
+               f'{Vux:.0f}', _C['Vux'], ha='left', fs=4.5)
 
-    # Vuy in y-direction
+    # Vuy acts with Muy, along b
     if abs(Vuy) > 0.01:
         vl = min(max(abs(Vuy) / ref * 20, 6), 35)
         sgn = 1 if Vuy > 0 else -1
-        _arrow(ax_sec, 0, 0, 0, sgn * vl, _C['Vuy'])
-        _label(ax_sec, 3, sgn * (vl + 2),
-               f'{Vuy:.0f}', _C['Vuy'], ha='left', fs=4.5)
+        _arrow(ax_sec, 0, 0, sgn * vl, 0, _C['Vuy'])
+        _label(ax_sec, sgn * (vl + 2), -4,
+               f'{Vuy:.0f}', _C['Vuy'], ha='left' if sgn > 0 else 'right', fs=4.5)
 
     # Mux rotation arrow (around x-axis → rotation in y-z, shown as arc around y-axis in plan)
     if abs(Mux) > 0.01:
@@ -1732,11 +1746,11 @@ def _render_asm_identity(asm: dict, i: int, sec_ids: list[str]) -> None:
         )
         asm['joint_top'] = c8.checkbox(
             'Joint at top', value=bool(asm['joint_top']), key=f'asm_{i}_jt',
-            help='**ACI 15.5.2 / 18.8** — True if a beam-column joint exists at top.',
+            help='**ACI Table 18.8.4.3** — Checked if the column continues above the top joint. Uncheck it where the column stops (roof).',
         )
         asm['joint_bottom'] = c9.checkbox(
             'Joint at bottom', value=bool(asm['joint_bottom']), key=f'asm_{i}_jb',
-            help='True if a joint exists at bottom. False for base columns.',
+            help='Checked if the column continues below the bottom joint. Uncheck it at the base.',
         )
         asm['yielding_region_expected'] = c10.checkbox(
             'Yielding region', value=bool(asm['yielding_region_expected']), key=f'asm_{i}_yield',
@@ -1766,6 +1780,28 @@ def _render_asm_identity(asm: dict, i: int, sec_ids: list[str]) -> None:
             key=f'asm_{i}_sdc',
             help='**ACI 18.2.1.1** — used for the frame-type consistency warning and the 18.14 gravity scope check.',
         )
+
+
+def _render_asm_optional(asm: dict, i: int) -> None:
+    """Story heights and beam-moment shares; a blank keeps the solver default."""
+    with st.expander('Story heights and beam-moment share (optional)'):
+        cols = st.columns(5)
+        height_help = ('**ACI 18.8.4.1** — Floor-to-floor height. The joint column shear is the beam moments '
+                       'divided by the mean story height above and below. Blank = clear height plus the '
+                       'deepest beam at the joint; adjacent stories are taken as equal to this one.')
+        share_help = ('**ACI R18.7.6.1.1** — Share of the beam Mpr taken by this column, from analysis. '
+                      'Blank = 1.0, an upper bound for Ve. It does not affect the joint shear.')
+        for col, name, label, tip in (
+            (cols[0], 'story_height_mm', 'This story [mm]', height_help),
+            (cols[1], 'top_other_story_height_mm', 'Story above [mm]', height_help),
+            (cols[2], 'bottom_other_story_height_mm', 'Story below [mm]', height_help),
+        ):
+            asm[name] = col.number_input(label, value=_none_or_float(asm.get(name)), min_value=500.0,
+                                         step=100.0, key=f'asm_{i}_{name}', help=tip)
+        for col, name, label in ((cols[3], 'beam_moment_share_top', 'Share, top joint'),
+                                 (cols[4], 'beam_moment_share_bottom', 'Share, bottom joint')):
+            asm[name] = col.number_input(label, value=_none_or_float(asm.get(name)), min_value=0.05,
+                                         max_value=1.0, step=0.05, key=f'asm_{i}_{name}', help=share_help)
 
 
 def _render_asm_beams(asm: dict, i: int) -> None:
@@ -1808,7 +1844,7 @@ def _render_asm_beams(asm: dict, i: int) -> None:
                 bfd['x_mm'] = cols[3].number_input(
                     'x [mm]', value=float(bfd['x_mm']), min_value=0.0, step=25.0,
                     key=f'asm_{i}_bf_{k}_x',
-                    help='**ACI R15.5.2.2** — Offset from column face to beam centroid. Aj = b_col×(h_col+x).',
+                    help='**ACI 15.5.2.2** — Distance from the side of the beam to the nearest side face of the column. **0 = flush with the face.** Not used when an offset is given.',
                 )
                 bfd['ext_mm'] = cols[4].number_input(
                     'ext [mm]', value=float(bfd['ext_mm']), min_value=0.0, step=25.0,
@@ -1820,6 +1856,23 @@ def _render_asm_beams(asm: dict, i: int) -> None:
                     key=f'asm_{i}_bf_{k}_cont',
                     help='**ACI 18.6.3** — True if bars are continuous through joint.',
                 )
+                if bfd['section_id'] != 'none':
+                    opt = st.columns([2, 2, 7])
+                    bfd['offset_mm'] = opt[0].number_input(
+                        'Offset [mm] (optional)', value=_none_or_float(bfd.get('offset_mm')), step=25.0,
+                        key=f'asm_{i}_bf_{k}_offset_mm',
+                        help='**ACI 15.5.2.2** — Signed distance from the column centerline to the beam axis, '
+                             'measured across the beam. Use the same sign convention on both sides of the joint. '
+                             'With an offset on both, the checker also detects opposite beams that do not line up. '
+                             'Blank = use x; 0 = centered.',
+                    )
+                    bfd['slab_As_mm2'] = opt[1].number_input(
+                        'Slab As [mm²] (optional)', value=_none_or_float(bfd.get('slab_As_mm2')), min_value=0.0,
+                        step=100.0, key=f'asm_{i}_bf_{k}_slab_As_mm2',
+                        help='**ACI 18.7.3.2** — Developed slab steel within the effective flange width (6.3.2), '
+                             'converted to the beam fy. It counts toward ΣMnb in the SCWB check. '
+                             'Blank = not given (the checker warns); 0 = no slab steel.',
+                    )
             st.divider()
 
 
@@ -2014,6 +2067,7 @@ def tab_assembly() -> None:
             ])
             with sub_id:
                 _render_asm_identity(asm, i, sec_ids)
+                _render_asm_optional(asm, i)
             with sub_beams:
                 _render_asm_beams(asm, i)
             with sub_loads:
