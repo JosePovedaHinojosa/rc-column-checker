@@ -8,6 +8,27 @@ The project `.json` save format carries its own independent version (currently `
 
 ---
 
+## [0.5.0] — 2026-08-11
+
+### Fixed
+
+- **`rho_s` counted two tie legs too many per direction.** `_clean_support_lines` seeds
+  the support-line list with the two hoop edge lines so that corner bars register as
+  laterally supported, and `rho_s` was counting that list. But a hoop corner and the
+  corner bar it holds are the same leg, so every face was billed twice for its two
+  corners. `rho_s` now counts one leg per laterally supported bar, which is the ACI
+  18.7.5.4 definition of Ash.
+
+  **This changes existing results and is not conservative in the old direction**: with
+  8 bars on a face the ratio was computed with 10 legs, overstating `rho_s` by 25 %.
+  Confinement that previously reported a comfortable margin can now come out short.
+  `geometry_utils.compute_geometry` also returns `n_legs_x_eff` / `n_legs_y_eff` so the
+  count used is visible.
+- The SMF example project `inputs-tests/smf_interior_column.json` needed a Ø14 tie
+  instead of Ø12 to keep passing under the corrected count.
+
+---
+
 ## [0.4.0] — 2026-08-11
 
 ### Added

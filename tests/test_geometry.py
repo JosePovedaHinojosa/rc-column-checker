@@ -159,3 +159,61 @@ class TestComputeGeometry:
         geom = compute_geometry(_row_300x300())
         assert geom['rho_s_x'] > 0.0
         assert geom['rho_s_y'] > 0.0
+
+
+# ---------------------------------------------------------------------------
+# rho_s leg count  —  Ash = one leg per laterally supported bar
+# ---------------------------------------------------------------------------
+
+class TestRhoSLegCount:
+    """The hoop corner and the corner bar it holds are the same leg.
+
+    `_clean_support_lines` seeds the list with the two hoop edges so corner bars
+    register as supported; counting those lines in rho_s would bill each corner
+    twice and overstate Ash by two legs per direction.
+    """
+
+    def _row(self, n_face=4, tie_db=12.0, s=100.0, b=600.0, h=600.0, cover=40.0, bar_db=25.0):
+        from io_utils import bar_positions, support_lines_from_legs
+        return {
+            'b_mm': b, 'h_mm': h, 'cover_mm': cover,
+            'fc_MPa': 35.0, 'fy_long_MPa': 420.0, 'fy_trans_MPa': 420.0,
+            'n_bars_x_top': n_face, 'n_bars_x_bottom': n_face,
+            'n_bars_y_left': n_face, 'n_bars_y_right': n_face,
+            'bar_db_mm': bar_db, 'tie_db_mm': tie_db, 'crosstie_db_mm': tie_db,
+            'tie_spacing_lo_mm': s, 'tie_spacing_outside_lo_mm': s,
+            'support_lines_top_mm': support_lines_from_legs(n_face, n_face, b, cover, tie_db, bar_db),
+            'support_lines_bottom_mm': support_lines_from_legs(n_face, n_face, b, cover, tie_db, bar_db),
+            'support_lines_left_mm': support_lines_from_legs(n_face, n_face, h, cover, tie_db, bar_db),
+            'support_lines_right_mm': support_lines_from_legs(n_face, n_face, h, cover, tie_db, bar_db),
+        }
+
+    def test_legs_equal_supported_bars_not_support_lines(self):
+        from geometry_utils import compute_geometry
+        g = compute_geometry(self._row(n_face=4))
+        assert g['n_legs_x_eff'] == 4
+        # the seeded hoop edges make the raw line list longer; rho_s must ignore them
+        assert len(str(g['support_lines_top_mm']).split(';')) > g['n_legs_x_eff']
+
+    def test_rho_s_matches_the_hand_calculation(self):
+        import math
+        from geometry_utils import compute_geometry
+        row = self._row(n_face=4, tie_db=12.0, s=100.0)
+        g = compute_geometry(row)
+        a_tie = math.pi * 12.0 ** 2 / 4.0
+        core = 600.0 - 2 * (40.0 + 6.0)          # to hoop centreline
+        assert g['core_dim_x_mm'] == pytest.approx(core)
+        assert g['rho_s_x'] == pytest.approx(a_tie * 4 / (100.0 * core))
+
+    def test_rho_s_scales_linearly_with_leg_count(self):
+        from geometry_utils import compute_geometry
+        four = compute_geometry(self._row(n_face=4))
+        six = compute_geometry(self._row(n_face=6))
+        assert six['n_legs_x_eff'] == 6
+        assert six['rho_s_x'] / four['rho_s_x'] == pytest.approx(6 / 4, rel=1e-6)
+
+    def test_rho_s_scales_inversely_with_spacing(self):
+        from geometry_utils import compute_geometry
+        a = compute_geometry(self._row(s=100.0))
+        b = compute_geometry(self._row(s=200.0))
+        assert a['rho_s_x'] / b['rho_s_x'] == pytest.approx(2.0, rel=1e-6)

@@ -202,10 +202,19 @@ def compute_geometry(row: Dict[str, object]) -> Dict[str, object]:
     clear_right = min((b2 - a2) for a2, b2 in zip(face_positions['right'][:-1], face_positions['right'][1:])) - bar_db if len(face_positions['right']) > 1 else h - 2 * (cover + tie_db + bar_db)
     free_spacing_min = min(clear_top, clear_bottom, clear_left, clear_right)
 
-    # Simplified transverse reinforcement ratios along x and y directions.
+    # Transverse reinforcement ratios: rho_s = Ash / (s * bc), with Ash the area of the
+    # tie legs crossing the core perpendicular to bc.
+    #
+    # One leg per LATERALLY SUPPORTED BAR on the face — not one per support line.  The
+    # support-line list is seeded with the two hoop edges in `_clean_support_lines` so
+    # that corner bars register as supported, but those edges are the very same legs as
+    # the hoop corners already holding the corner bars.  Counting lines here would bill
+    # each corner twice and overstate rho_s by two legs per direction.
     tie_area = steel_area_mm2(tie_db)
-    rho_s_x = tie_area * max(len(support_lines['top']), 2) / max(float(row['tie_spacing_lo_mm']) * core_dim_x, 1e-9)
-    rho_s_y = tie_area * max(len(support_lines['left']), 2) / max(float(row['tie_spacing_lo_mm']) * core_dim_y, 1e-9)
+    n_legs_x = max(len(supported_indices['top']), 2)
+    n_legs_y = max(len(supported_indices['left']), 2)
+    rho_s_x = tie_area * n_legs_x / max(float(row['tie_spacing_lo_mm']) * core_dim_x, 1e-9)
+    rho_s_y = tie_area * n_legs_y / max(float(row['tie_spacing_lo_mm']) * core_dim_y, 1e-9)
 
     return {
         'Ag_mm2': Ag,
@@ -229,6 +238,8 @@ def compute_geometry(row: Dict[str, object]) -> Dict[str, object]:
         'free_spacing_min_mm': free_spacing_min,
         'rho_s_x': rho_s_x,
         'rho_s_y': rho_s_y,
+        'n_legs_x_eff': n_legs_x,
+        'n_legs_y_eff': n_legs_y,
         'support_tolerance_mm': support_tol,
         'n_supported_top': len(supported_indices['top']),
         'n_supported_bottom': len(supported_indices['bottom']),
