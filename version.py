@@ -8,7 +8,7 @@ what the checker computes or how the input is shaped; the patch number for fixes
 cosmetics.
 """
 
-__version__ = '0.6.0'
+__version__ = '0.6.1'
 VERSION = __version__
 
 # Version of the project .json save format, independent of the release number.

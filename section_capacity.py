@@ -550,8 +550,14 @@ def _joint_confined(row: Dict[str, object], beam_actions: Dict[str, float], join
     for side in ['side1', 'side2']:
         p = f'{trans_face}_{side}'
         if bool(beam_actions.get(f'{p}_active', False)):
+            bw = float(beam_actions.get(f'{p}_bw_mm', 0.0))
+            offset = _opt_float(beam_actions.get(f'{p}_offset_mm'))
+            if offset is not None:
+                # Only the part of the beam that bears on the column face covers it.
+                half = face_width / 2.0
+                bw = max(0.0, min(offset + bw / 2.0, half) - max(offset - bw / 2.0, -half))
             active_sides.append({
-                'bw': float(beam_actions.get(f'{p}_bw_mm', 0.0)),
+                'bw': bw,
                 'h': float(beam_actions.get(f'{p}_h_mm', 0.0)),
                 'ext': float(beam_actions.get(f'{p}_ext_mm', 0.0)),
                 'n_top': float(beam_actions.get(f'{p}_n_bars_top', 0.0)),

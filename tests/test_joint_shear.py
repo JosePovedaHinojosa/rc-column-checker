@@ -422,3 +422,27 @@ class TestPipelineWarnings:
         for lc in data['assemblies'][0]['load_cases']:
             lc.update(Mux_kNm=0.0, Muy_kNm=0.0, Vux_kN=0.0, Vuy_kN=0.0)
         assert _run(data, tmp_path)['no_moment_or_shear_demands']['status'] == 'WARNING'
+
+
+class TestTransverseBeamCoverage:
+    """15.5.2.5(a) and (b): only the width that bears on the column face counts."""
+
+    @staticmethod
+    def confined(offset):
+        # x-direction beams cover the 500 mm face and confine the y-direction joint
+        row = column(joint_top=True)
+        for side in ('side1', 'side2'):
+            beam(row, f'top_y_{side}', bw=1000.0)
+            beam(row, f'top_x_{side}', bw=450.0, offset_mm=offset)
+        return joint_capacity_static(row, compute_beam_actions(row))['joint_top_y_confined']
+
+    @pytest.mark.parametrize('offset, expected', [
+        ('', True),         # not given: the full width, as before
+        (25.0, True),       # flush, 450 mm covered
+        (-100.0, True),     # 375 mm covered = 3/4 of 500
+        (101.0, False),     # 374 mm covered
+        (-101.0, False),
+        (600.0, False),     # the beam misses the column
+    ])
+    def test_overhang_reduces_the_covered_width(self, offset, expected):
+        assert self.confined(offset) is expected

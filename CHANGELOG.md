@@ -8,6 +8,14 @@ The project `.json` save format carries its own independent version (currently `
 
 ---
 
+## [0.6.1] — 2026-12-01
+
+### Fixed
+
+- **Joint confinement with an overhanging transverse beam** (15.5.2.5). With `offset_mm`
+  given, the three-quarters checks used the whole beam width, even the part beyond the
+  column face. They now use only the covered width. The old result was unconservative.
+
 ## [0.6.0] — 2026-11-30
 
 Clauses checked against the text of ACI 318M-25. **Existing results change.** Joint
