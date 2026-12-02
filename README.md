@@ -2,6 +2,8 @@
 
 A structural verification tool for reinforced concrete columns under seismic loading. Available as a **browser-based web app** (Streamlit) and a **command-line interface**. Implements **ACI 318-25** and **ASCE 41** checks for all four column classes — **special (SMF), intermediate (IMF), and ordinary (OMF) moment frames, plus gravity columns (18.14)** — and produces CSV result tables, P-M interaction diagrams, cross-section sketches, and two PDF report formats: a concise summary report and a detailed step-by-step educational report — both generated with ReportLab (no LaTeX required).
 
+> **Beams:** the beam sections here only feed the joint shear and strong-column weak-beam checks, one section per column face. To check beams span by span (capacity design shear in every stirrup zone, flexure, detailing, splices and anchorage), use the companion tool [rc-beam-checker](https://github.com/JosePovedaHinojosa/rc-beam-checker).
+
 ---
 
 ## Table of Contents
